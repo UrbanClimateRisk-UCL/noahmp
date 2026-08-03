@@ -109,6 +109,21 @@ $(NOAHMP_OBJ_DIR)/%.o: $(NOAHMP_HOME)/utility/%.F90 $(NOAHMP_OBJ_DIR)/%.d
 	@echo "Compiling $(NOAHMP_HOME)/util: $<"
 	$(MPIFF) $(FFLAGS) $(FFLAGS_NOAHMP) -c $< -o $@
 
+# --- Vendored SLUCM (dev/plan-slucm-coupling.md risk 7.5) ---
+# module_sf_urban.F90 comes from WRF and declares everything as bare REAL.
+# Rather than rewrite 5600 lines to kind_noahmp (which would destroy the diff
+# against upstream), promote the default REAL kind for this one source so it
+# matches kind_noahmp under DOUBLE_PREC. Both gfortran flags are required:
+# without -fdefault-double-8, DOUBLE PRECISION becomes 16 bytes. Set
+# NOAHMP_URBAN_R8= (empty) for a single-precision build, and -r8 / "-s real64"
+# for Intel-NVHPC / Cray. An explicit rule beats the pattern rule below.
+# NoahmpUrbanDriverMainMod asserts at compile time that this agrees with
+# DOUBLE_PREC.
+NOAHMP_URBAN_R8 ?= -fdefault-real-8 -fdefault-double-8
+$(NOAHMP_OBJ_DIR)/module_sf_urban.o: $(NOAHMP_HOME)/drivers/erf/module_sf_urban.F90 $(NOAHMP_OBJ_DIR)/module_sf_urban.d
+	@echo "Compiling $(NOAHMP_HOME)/driver (promoted REAL): $<"
+	$(MPIFF) $(FFLAGS) $(FFLAGS_NOAHMP) $(NOAHMP_URBAN_R8) -c $< -o $@
+
 # --- Fortran driver modules ---
 $(NOAHMP_OBJ_DIR)/%.o: $(NOAHMP_HOME)/drivers/erf/%.F90 $(NOAHMP_OBJ_DIR)/%.d
 	@echo "Compiling $(NOAHMP_HOME)/driver: $<"

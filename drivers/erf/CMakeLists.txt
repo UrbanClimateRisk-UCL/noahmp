@@ -52,6 +52,36 @@ if("${CMAKE_Fortran_COMPILER_ID}" MATCHES "GNU")
     target_compile_options(noahmp PRIVATE "-ffree-line-length-none")
 endif()
 
+# --- Vendored SLUCM precision (dev/plan-slucm-coupling.md risk 7.5) ---------
+# module_sf_urban.F90 is vendored from WRF and declares everything as bare
+# REAL. Rewriting 5600 lines to kind_noahmp would destroy the diff against
+# upstream, so instead promote the default REAL kind for *that one source* to
+# match kind_noahmp. Both flags are needed on gfortran: without
+# -fdefault-double-8, DOUBLE PRECISION becomes 16 bytes.
+# Turn this OFF for a single-precision (kind_noahmp = 4) build -- Noah-MP then
+# needs no promotion at all. NoahmpUrbanDriverMainMod carries a compile-time
+# assertion (via module_sf_urban's KIND_URBAN_REAL) that this setting and
+# DOUBLE_PREC agree, so a mismatch fails the build rather than corrupting
+# every argument silently.
+option(NOAHMP_PROMOTE_URBAN_REAL
+       "Compile the vendored SLUCM (module_sf_urban.F90) with a promoted default REAL kind" ON)
+if(NOAHMP_PROMOTE_URBAN_REAL)
+    if("${CMAKE_Fortran_COMPILER_ID}" MATCHES "GNU")
+        set(NOAHMP_URBAN_R8_FLAGS "-fdefault-real-8;-fdefault-double-8")
+    elseif("${CMAKE_Fortran_COMPILER_ID}" MATCHES "Intel|IntelLLVM|NVHPC|PGI")
+        set(NOAHMP_URBAN_R8_FLAGS "-r8")
+    elseif("${CMAKE_Fortran_COMPILER_ID}" MATCHES "Cray")
+        set(NOAHMP_URBAN_R8_FLAGS "-s;real64")
+    else()
+        message(FATAL_ERROR
+            "No default-REAL promotion flag known for Fortran compiler "
+            "'${CMAKE_Fortran_COMPILER_ID}'. Add one here, or configure with "
+            "-DNOAHMP_PROMOTE_URBAN_REAL=OFF for a single-precision build.")
+    endif()
+    set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/module_sf_urban.F90
+        PROPERTIES COMPILE_OPTIONS "${NOAHMP_URBAN_R8_FLAGS}")
+endif()
+
 target_include_directories(noahmp PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>)
 target_include_directories(noahmp PRIVATE $<BUILD_INTERFACE:${NETCDF_INCLUDES}>)
 if(NETCDF_INCLUDES_F90)

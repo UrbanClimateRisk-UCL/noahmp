@@ -161,6 +161,13 @@ contains
            noahmp%config%domain%VegType = NoahmpIO%NATURAL_TABLE  ! set rural vegetation type based on table natural
                                                                   ! urban is handled by explicit urban scheme outside Noah-MP
            NoahmpIO%GVFMAX(I,J)         = 0.96 * 100.0            ! unit: %
+           ! GVFMAX alone only reaches the rural tile for
+           ! OptDynamicVeg in {2,3,5,8,9} (and 4, via the climatology cap);
+           ! for {1,6,7} the greenness comes straight from VEGFRA, which over an
+           ! urban cell is the *whole-cell* 5-20 %, leaving the rural tile with
+           ! urban greenness and making the mosaic meaningless. Set both.
+           ! (dev/plan-slucm-coupling.md Phase 2 item 7 / risk 7.4)
+           NoahmpIO%VEGFRA(I,J)         = 0.96 * 100.0            ! unit: %
        endif
     endif
 

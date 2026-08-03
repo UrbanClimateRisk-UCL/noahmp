@@ -5,7 +5,8 @@ module NoahmpInitMainMod
   use Machine
   use NoahmpIOVarType
   use NoahmpSnowInitMod
- 
+  use NoahmpUrbanDriverMainMod, only : NoahmpUrbanInit
+
   implicit none
   
 contains
@@ -273,6 +274,15 @@ contains
        NoahmpIO%ALBSOILDIFXY = 0.0
 
     endif ! NoahmpIO%restart_flag
+
+    ! Urban tile initialisation (SLUCM, SF_URBAN_PHYSICS == 1). Reads
+    ! URBPARM.TBL once per process, then initialises this tile's urban state.
+    ! NoahmpInitMain runs once per box (ERF_NOAHMP_Init.cpp), which is exactly
+    ! the per-tile granularity urban_var_init needs; the URBPARM.TBL read is
+    ! latched inside NoahmpUrbanInit. Deliberately outside the restart_flag
+    ! guard: urban_var_init takes `restart` itself and skips the prognostic
+    ! seeding, but still has to derive UTYPE_URB2D and the FRC_URB2D fallback.
+    call NoahmpUrbanInit(NoahmpIO)
 
     NoahmpIO%NTIME = (NoahmpIO%KHOUR)*3600.0/nint(NoahmpIO%dtbl)*(NoahmpIO%spinup_loops+1)
     NoahmpIO%spinup_loop = 0

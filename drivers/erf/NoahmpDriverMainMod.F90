@@ -20,6 +20,8 @@ module NoahmpDriverMainMod
   use BiochemVarOutTransferMod
   use NoahmpMainMod
   use NoahmpMainGlacierMod
+  use CalMonDayMod,             only : CAL_MON_DAY
+  use NoahmpUrbanDriverMainMod, only : NoahmpUrbanDriverMain
 
   implicit none
   
@@ -217,39 +219,19 @@ contains
 
        enddo ILOOP  ! I loop
     enddo  JLOOP    ! J loop
+
+    ! Urban tile. Must run *after* the rural column loop: every blend inside
+    ! reads the Noah-MP (rural) value it then overwrites. SLUCM only --
+    ! sf_urban_physics 2/3 (BEP, BEP+BEM) are multi-layer schemes that inject
+    ! drag and TKE at several levels and do not belong in an LSM tile.
+    if ( NoahmpIO%SF_URBAN_PHYSICS == 1 ) call NoahmpUrbanDriverMain(NoahmpIO)
+
     end if
- 
+
   end subroutine NoahmpDriverMain
 
-  subroutine CAL_MON_DAY(JULDAY, julyr, Jmonth, Jday)
-      IMPLICIT NONE
-      INTEGER, INTENT(IN) :: JULDAY, julyr
-      INTEGER, INTENT(OUT) :: Jmonth, Jday
-      LOGICAL :: LEAP, NOT_FIND_DATE
-      INTEGER :: MONTH(12), itmpday, itmpmon, i
-      DATA MONTH/31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31/
-      NOT_FIND_DATE = .true.
+! CAL_MON_DAY moved to utility/CalMonDayMod.F90 so that the urban tile driver
+! (which this module calls) can use it without a module cycle.
+! See dev/plan-slucm-coupling.md risk 7.3.
 
-      itmpday = JULDAY
-      itmpmon = 1
-      LEAP = .FALSE.
-      IF (MOD(julyr, 4) .EQ. 0) THEN
-         MONTH(2) = 29
-         LEAP = .TRUE.
-      END IF
-
-      do i = 1, 12
-         IF (itmpday .GT. MONTH(i)) THEN
-            itmpday = itmpday-MONTH(i)
-         ELSE
-            Jday = itmpday
-            Jmonth = i
-            NOT_FIND_DATE = .false.
-            exit
-         END IF
-      end do
-      if (NOT_FIND_DATE) stop "CAL_MON_DAY: day-of-year out of valid range (1..YEARLEN)"
-
-   end subroutine CAL_MON_DAY
-
-end module NoahmpDriverMainMod  
+end module NoahmpDriverMainMod
