@@ -487,6 +487,17 @@ contains
     NoahmpIO%GRDFLX          = undefined_real
     NoahmpIO%HFX             = undefined_real
     NoahmpIO%LH              = undefined_real
+    ! TAU_EW/TAU_NS were allocated but never initialised. They are only assigned
+    ! in EnergyVarOutTransfer, i.e. after the first physics step, but ERF calls
+    ! WriteLand(0) during Init (ERF_NOAHMP_Init.cpp:345) and NoahmpWriteLandMod
+    ! stores them as NF90_FLOAT -- so the initial land plotfile serialised
+    ! uninitialised heap. Whether that was benign depended entirely on what the
+    ! allocator handed back: a value outside float range makes nf90_put_var fail
+    ! with "Numeric conversion not representable" and aborts the run before the
+    ! first timestep. Give them the same undefined_real sentinel as every other
+    ! flux output beside them.
+    NoahmpIO%TAU_EW          = undefined_real
+    NoahmpIO%TAU_NS          = undefined_real
     NoahmpIO%EMISS           = undefined_real
     NoahmpIO%SNOWC           = undefined_real
     NoahmpIO%T2MVXY          = undefined_real
