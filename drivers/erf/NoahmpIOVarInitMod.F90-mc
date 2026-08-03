@@ -748,7 +748,11 @@ contains
        NoahmpIO%IRI_URBAN     = undefined_int_neg
        NoahmpIO%utype_urb2d   = undefined_int_neg
        NoahmpIO%HRANG         = undefined_real_neg
-       NoahmpIO%DECLIN        = undefined_real_neg
+       ! DECLIN is coupled now and gets its sentinel unconditionally from the
+       ! contract's C++ default initialiser, so it is NOT re-stamped inside this
+       ! SF_URBAN_PHYSICS > 0 guard (which runs after ReadNamelist and would
+       ! otherwise wipe a staged value -- see plan-slucm-coupling.md section 3,
+       ! "Promotion turns a guarded allocate into an unconditional one").
        NoahmpIO%sh_urb2d      = undefined_real_neg
        NoahmpIO%lh_urb2d      = undefined_real_neg
        NoahmpIO%g_urb2d       = undefined_real_neg
@@ -879,8 +883,15 @@ contains
     NoahmpIO%soil_update_steps = 1        ! number of model time step to update soil proces
     NoahmpIO%calculate_soil    = .false.  ! index for if do soil process
     NoahmpIO%ITIMESTEP         = 0        ! model time step count
-    NoahmpIO%YR                = 2000     ! default year; wire via ABI for correctness
-    NoahmpIO%JULIAN            = 1.0      ! default day-of-year (Jan 1)
+    ! YR / JULIAN / DECLIN are deliberately NOT initialised here any more. They
+    ! are coupled (C++-owned) scalars whose -9999 sentinel comes from the
+    ! contract block's default member initialiser in NoahmpIO.H-mc, and this
+    ! routine runs AFTER NoahmpReadNamelist in ERF's init order
+    ! (ERF_NOAHMP_Init.cpp: ScalarInitDefault -> ReadNamelist -> VarInitDefault),
+    ! so re-stamping them here would clobber both the host-staged date and the
+    ! namelist fallback. The old hard-coded YR = 2000 / JULIAN = 1.0 was exactly
+    ! that bug: nothing ever advanced them, so DYNAMIC_VEG_OPTION = 4 phenology
+    ! always interpolated January and urban irrigation never triggered.
 
 #ifdef WRF_HYDRO
     NoahmpIO%infxsrt         = 0.0

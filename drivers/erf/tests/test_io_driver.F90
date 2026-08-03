@@ -24,7 +24,7 @@ program test_io_driver
 
   use iso_c_binding,        only : C_INT
   use netcdf
-  use Machine,              only : kind_noahmp, c_kind_noahmp
+  use Machine,              only : kind_noahmp, c_kind_noahmp, undefined_int, undefined_real
   use NoahmpIO_fi,          only : NoahmpIO_vect, NoahmpIOTypeVectInit_fi
   use NoahmpIOVarType,      only : NoahmpIO_type
   use NoahmpIOVarInitMod,   only : NoahmpIOVarInitDefault
@@ -91,8 +91,17 @@ program test_io_driver
   call setr(blk%DTBL, 3600.0_c_kind_noahmp)
   call setr(blk%ZLVL, 10.0_c_kind_noahmp)
 
-  blk%YR     = 2023
-  blk%JULIAN = 229.0_kind_noahmp   ! ~Aug 17, matching namelist start date
+  ! The calendar scalars are C++-owned coupled pointers, so they must be
+  ! allocated like every other one here -- a bare `blk%YR = ...` writes through
+  ! an unassociated pointer. Seeding them with the sentinel (rather than a
+  ! literal date) is deliberate: this driver never calls Advance, so it is the
+  ! path that exercises NoahmpReadNamelist's namelist-derived fallback, which
+  ! yields ~Aug 17 2023 from the staged namelist.erf start date.
+  call seti(blk%START_YR,     undefined_int)
+  call setr(blk%START_JULIAN, undefined_real)
+  call seti(blk%YR,           undefined_int)
+  call setr(blk%JULIAN,       undefined_real)
+  call setr(blk%DECLIN,       undefined_real)
 
   ! ---- ERF cold-init sequence ----
   call NoahmpReadNamelist(blk)                 ! options, nsoil/nsnow, DTBL, soil layers

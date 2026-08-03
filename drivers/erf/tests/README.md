@@ -65,6 +65,26 @@ Test console output:
 | Test | Interface | What it guards |
 |------|-----------|----------------|
 | `config_smoke` | C++ + Fortran | `ReadNamelist` (asserts parsed coupling scalars) and `ReadTable` (asserts known general-parameter table values) via the public C++ API |
+| `urban_column_*` | Fortran | the SLUCM physics itself — see below (staged `URBPARM.TBL`, no `namelist.erf`) |
+
+**Tier 2b — SLUCM single-column physics (shipped `URBPARM.TBL`, no NetCDF)**
+
+`test_urban_column` is the only test that actually *runs* `module_sf_urban::urban`.
+It calls it directly — no `NoahmpIO` block, no rural column — over a synthetic
+diurnal cycle (48 h at `DELT = 60 s`, mid-latitude summer, a daily rain event so
+the SLUCM hydrology and hence `LH` are exercised) and pins the identities
+`dev/plan-slucm-coupling.md` sections 8.3, 8.7, 8.8 and 7.2 name as acceptance
+gates. `urban_param_init` opens `URBPARM.TBL` **by name from the working
+directory**, so the `URBAN_INPUTS` staging flag in `CMakeLists.txt` copies it in.
+
+| Test | What it guards |
+|------|----------------|
+| `urban_column_closure` | §8.3 per-column energy closure `RN = SH + LH − G` at every one of 2880 steps, for urban types 1/2/3 — **note the sign on `G`**; `+G` is off by `2G`. Gated on `AHOPTION == 0 .and. ALHOPTION == 0`. The residual does **not** reach `1e-6` and the reason is upstream WRF, not the port: `urban()` converts the turbulent fluxes with `CPP/(1e-3·CP·100) = 41854.17` and `ELL/(1e-3·EL·100) = 41886.79` but the radiative ones with `697.7·60 = 41862`. The test asserts the sharper statement that the measured residual **equals that analytic mismatch**, to within the facet Newton solver's own `ABS(F) < 1e-6` cgs stopping tolerance. Measured: `max|RN−SH−LH+G|` = 6.3–6.5e-2 W/m² (4.8e-4 of the flux scale), of which only 2.6e-5–5.3e-5 W/m² is unexplained. |
+| `urban_column_mutation` | negative control — re-runs the same drive with `G` sign-flipped into the checker and **requires the closure asserts to fire** (2878/2880 steps; the two that escape are the daily `G` zero-crossings). Worst seeded residual 5.7e2 W/m², four orders of magnitude above the honest one. |
+| `urban_column_frc` | §8.8 `frc ∈ {0, .25, .5, .75, 1}`. First proves the premise: with `mh_urb = 0` the NUDAPT block is skipped, `frc_urb` never reaches the physics, and the urban column is **bit-identical** across `frc`. Then asserts all 13 blended quantities are linear in `frc` (worst error 1.5e-16) and that `frc = 1` reproduces the pure-urban column bitwise. Also asserts the two blends that are **not** linear by construction — `u* = sqrt(|τ|/ρ)` and the radiative `TSK` (a quartic inversion of the linear `RL_UP_TOT`). |
+| `urban_column_momentum` | §8.7 / §4's first blocker, covered nowhere else. `\|τ_urb\| = ρ·UST_URB²`, the componentwise `τ` blend, the sign convention (stress opposes the wind), and that at `frc = 1` the `u*` ERF recovers via `sqrt(\|τ\|/ρ)` equals `UST_URB` (agreement 2.8e-17). |
+| `urban_column_refheight` | §7.2 PASS half: `urban()` runs at `ZA = 46.9 m` and just above the guard threshold, and the measured `ZR`/`ZDC`/`Z0C`/threshold table for all three urban types is printed (5.9845 / 8.0512 / 10.1554 m — the plan's 5.98 / 8.05 / 10.16). |
+| `urban_column_zaguard` | §7.2 ABORT half: `urban()` must `FATAL_ERROR` when `ZA <= ZDC + Z0C + 2` (`module_sf_urban.F90:989`). Detected by OUTPUT, not exit code, as the other expected-abort cases here are. |
 
 **Tier 3 — NetCDF I/O + driver (parallel NetCDF-4; each test creates its own MPI world)**
 
@@ -83,6 +103,10 @@ synthetic fixture.
 | `io_writeland` | Fortran | `NoahmpWriteLand`: reopens the produced `lnd*/Level_0.nc` and checks dims + written `TERRAIN`/`TSK`/`HFX`/`TSLB` values |
 | `io_restart_roundtrip` | Fortran | `WriteRestart`→`ReadRestart` **bit-exact** round trip over the full prognostic state, plus the checkpoint precision (`NF90_DOUBLE`/`REAL`) and `NSOIL`/`NSNOW`/`ISNOWXY` metadata contract |
 | `io_restart_mismatch` | Fortran | restart layer-geometry guard aborts on an `NSOIL` mismatch (WILL_FAIL) |
+| `io_restart_urban_roundtrip` | Fortran | the SLUCM checkpoint set of `dev/plan-slucm-coupling.md` §8.10 — 23 urban fields bit-exact through write→zero→read at `GROPTION = 0`, with `CMCR_URB2D`/`SMR_URB3D` asserted **absent** from the file. This matters more than an ordinary restart test: `urban_var_init` re-seeds most urban state *unconditionally* (only part of it is inside its own `IF (.not.restart)` guard), so anything the writer omits is silently **cold-started** rather than loudly missing |
+| `io_restart_urban_greenroof` | Fortran | `GROPTION = 1` adds `CMCR/TGR_URB2D` + `TGRL/SMR_URB3D`: all 27 present and bit-exact |
+| `io_restart_urban_gate` | Fortran | with `SF_URBAN_PHYSICS = 0` **and the urban arrays allocated**, no urban varid and no `SF_URBAN_PHYSICS` attribute may appear — a non-urban checkpoint keeps exactly the contents it had before urban restart I/O existed |
+| `io_restart_urban_legacy` | Fortran | reading a pre-urban checkpoint with the urban tile **on** must warn per missing field and continue from cold urban state, never abort |
 | `io_driver` | Fortran | full cold-init chain (`ReadNamelist`→`ReadLandHeader`→`VarInitDefault`→`ReadTable`→`ReadLandMain`→`InitMain`) then `NoahmpDriverMain` over two steps; asserts finite, physical surface state **and** that the driver is not a no-op (`TSK` differs from the cold-init snapshot — otherwise the plausibility checks pass on the read-in values alone) |
 | `io_driver_cpp` | C++ + Fortran | same full step through the **public C++ API in ERF's exact call order** (`ERF_NOAHMP_Init.cpp` / `ERF_NOAHMP_Advance.cpp`), incl. `WriteLand(0)`; plus the not-a-no-op `TSK` delta and a **C++↔Fortran index-agreement** check (asymmetric pattern written via the C++ views is read back through Fortran accessors at the same `(i,j)`/`(i,k,j)`, catching a transposed/offset map invisible when all access goes through one side) |
 | `io_abort_check_ok` | Fortran | `NoahmpFatalMod::check_nc` returns on `NF90_NOERR` |
@@ -103,6 +127,15 @@ install (`nc-config --has-parallel4` = yes), as `tests/NOAH-MP/build.sh` does.
   `_Exit` in the WILL_FAIL executables so CTest inverts the result reliably.
 - `namelist.erf` — minimal valid `NOAHLSM_OFFLINE` fixture for `config_smoke`
   and the Tier-3 driver tests.
+- `test_urban_column.F90` — the SLUCM single-column harness (Tier 2b). Staged
+  input is `../URBPARM.TBL` (a symlink into `parameters/`, so
+  `FOLLOW_SYMLINK_CHAIN`), via the `URBAN_INPUTS` flag of
+  `noahmp_test_workdir`. Selector is `argv(1)`: `closure` / `mutation` / `frc` /
+  `momentum` / `refheight` / `zaguard` / `all`.
+- `test_io_restart_urban.F90` — Tier-3 SLUCM checkpoint set. Needs no staged
+  input: it sets `module_sf_urban::groption` directly rather than reading
+  `URBPARM.TBL`. Selector is `argv(1)`: `roundtrip` / `greenroof` / `gate` /
+  `legacy` / `all`.
 - `test_io_support.F90` — Tier-3 shared helpers: synthetic wrfinput generator
   (`make_wrfinput`), single-block setup, MPI-world init, deterministic reference
   fields, assert harness, and `bind(C)` shims used by `io_driver_cpp`.

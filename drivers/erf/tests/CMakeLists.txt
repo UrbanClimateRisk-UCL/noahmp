@@ -63,7 +63,7 @@ endfunction()
 # CONFIG_INPUTS stages namelist.erf + NoahmpTable.TBL; call AFTER add_test().
 set(NOAHMP_TEST_ARTIFACTS_DIR ${CMAKE_CURRENT_BINARY_DIR}/artifacts)
 function(noahmp_test_workdir test_name)
-    cmake_parse_arguments(ARG "CONFIG_INPUTS" "" "" ${ARGN})
+    cmake_parse_arguments(ARG "CONFIG_INPUTS;URBAN_INPUTS" "" "" ${ARGN})
     set(_wd ${NOAHMP_TEST_ARTIFACTS_DIR}/${test_name})
     file(MAKE_DIRECTORY ${_wd})
     if(ARG_CONFIG_INPUTS)
@@ -71,6 +71,13 @@ function(noahmp_test_workdir test_name)
         # NoahmpTable.TBL is a symlink in the driver dir; FOLLOW_SYMLINK_CHAIN
         # copies the real file so the staged copy is not a dangling link.
         file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/../NoahmpTable.TBL
+             DESTINATION ${_wd} FOLLOW_SYMLINK_CHAIN)
+    endif()
+    if(ARG_URBAN_INPUTS)
+        # urban_param_init OPENs URBPARM.TBL by name from the working directory
+        # (module_sf_urban.F90:3066). Symlink in the driver dir, same as
+        # NoahmpTable.TBL, so FOLLOW_SYMLINK_CHAIN again.
+        file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/../URBPARM.TBL
              DESTINATION ${_wd} FOLLOW_SYMLINK_CHAIN)
     endif()
     set_tests_properties(${test_name} PROPERTIES WORKING_DIRECTORY ${_wd})
@@ -127,6 +134,26 @@ set_tests_properties(fortran_guard_nblocks PROPERTIES
 set_tests_properties(fortran_guard_reinit PROPERTIES
     PASS_REGULAR_EXPRESSION "refusing to re-init"
     FAIL_REGULAR_EXPRESSION "expected abort did NOT occur")
+
+# SLUCM single-column physics harness: calls module_sf_urban::urban directly
+# over a 48 h diurnal cycle at 60 s and asserts per-column energy closure, the
+# frc blend linearity, the momentum (tau <-> u*) identity and the
+# reference-height guard. Needs URBPARM.TBL staged in CWD (URBAN_INPUTS).
+noahmp_add_fortran_test(test_urban_column)
+add_test(NAME urban_column_closure   COMMAND test_urban_column closure)
+add_test(NAME urban_column_mutation  COMMAND test_urban_column mutation)
+add_test(NAME urban_column_frc       COMMAND test_urban_column frc)
+add_test(NAME urban_column_momentum  COMMAND test_urban_column momentum)
+add_test(NAME urban_column_refheight COMMAND test_urban_column refheight)
+# The ZA <= ZDC+Z0C+2 guard (module_sf_urban.F90:989) must terminate the run.
+# wrf_error_fatal uses `error stop`, so detect by OUTPUT rather than exit code,
+# as the other expected-abort cases here do -- stricter than WILL_FAIL, since it
+# also rejects a process that dies for some unrelated reason.
+add_test(NAME urban_column_zaguard   COMMAND test_urban_column zaguard)
+set_tests_properties(urban_column_zaguard PROPERTIES
+    ENVIRONMENT "GFORTRAN_UNBUFFERED_ALL=y"
+    PASS_REGULAR_EXPRESSION "ZDC \\+ Z0C \\+ 2m is larger than the 1st WRF level"
+    FAIL_REGULAR_EXPRESSION "expected ZA-guard abort did NOT occur")
 
 # Tier 2 -- config smoke (shipped TBL + tiny namelist, no NetCDF).
 # CONFIG_INPUTS stages namelist.erf + NoahmpTable.TBL, read from CWD.
@@ -196,6 +223,21 @@ add_test(NAME io_driver COMMAND test_io_driver)
 noahmp_add_io_test(test_io_restart_step)
 add_test(NAME io_restart_step COMMAND test_io_restart_step all)
 
+# Urban (SLUCM) checkpoint set. urban_var_init writes most urban state
+# UNCONDITIONALLY -- only part of it sits inside its `IF (.not.restart)` guard --
+# so anything the writer omits is silently cold-started on restart rather than
+# loudly missing. These cases pin the whole set: a bit-exact round trip at
+# GROPTION = 0 and at GROPTION = 1 (green roof adds four more fields), the
+# SF_URBAN_PHYSICS = 0 gate (no urban varid, and no urban attribute, may appear
+# in a non-urban checkpoint even with the arrays allocated), and reading a
+# legacy pre-urban checkpoint with urban physics on, which must warn per field
+# and continue rather than abort. Sets `groption` directly, so no URBPARM.TBL.
+noahmp_add_io_test(test_io_restart_urban)
+add_test(NAME io_restart_urban_roundtrip COMMAND test_io_restart_urban roundtrip)
+add_test(NAME io_restart_urban_greenroof COMMAND test_io_restart_urban greenroof)
+add_test(NAME io_restart_urban_gate      COMMAND test_io_restart_urban gate)
+add_test(NAME io_restart_urban_legacy    COMMAND test_io_restart_urban legacy)
+
 # Same full step driven through the PUBLIC C++ API in ERF's exact call order.
 # C++ main linking the library + Fortran I/O support lib.
 add_executable(test_io_driver_cpp test_io_driver_cpp.cpp)
@@ -227,10 +269,15 @@ set_tests_properties(io_abort_direct PROPERTIES
 # Give every test its own artifacts/<name>/ working dir. Runs after add_test();
 # the test list comes from the TESTS property so it never drifts.
 set(NOAHMP_CONFIG_INPUT_TESTS config_smoke io_driver io_driver_cpp io_restart_step)
+set(NOAHMP_URBAN_INPUT_TESTS  urban_column_closure urban_column_mutation
+                              urban_column_frc urban_column_momentum
+                              urban_column_refheight urban_column_zaguard)
 get_property(_noahmp_tests DIRECTORY PROPERTY TESTS)
 foreach(t ${_noahmp_tests})
     if(t IN_LIST NOAHMP_CONFIG_INPUT_TESTS)
         noahmp_test_workdir(${t} CONFIG_INPUTS)
+    elseif(t IN_LIST NOAHMP_URBAN_INPUT_TESTS)
+        noahmp_test_workdir(${t} URBAN_INPUTS)
     else()
         noahmp_test_workdir(${t})
     endif()

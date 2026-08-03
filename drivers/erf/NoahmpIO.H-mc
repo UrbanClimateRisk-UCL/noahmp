@@ -212,6 +212,31 @@
     NoahmpArray2D<noahmp_real> ACC_EDIRXY[xstart:xend, ystart:yend];   // accumulated net ground evaporation [mm]
     NoahmpArray3D<noahmp_real> ACC_ETRANIXY[xstart:xend, 1:nsoil, ystart:yend]; // accumulated transpiration rate within soil timestep
     NoahmpArray2D<noahmp_real> ACC_GLAFLWXY[xstart:xend, ystart:yend]; // accumulated glacier excessive flow [mm]
+
+    // Calendar and solar geometry -- APPENDED (order is ABI order; never insert).
+    //
+    // Before these crossed the boundary, NoahmpIOVarInitMod hard-set YR = 2000 /
+    // JULIAN = 1.0 and nothing ever advanced them, so Noah-MP phenology under
+    // DYNAMIC_VEG_OPTION = 4 always interpolated January, the urban irrigation
+    // trigger was silently dead, and SLUCM's shadow/solar model had no clock.
+    //
+    // ERF owns the clock, so ERF is authoritative: NOAHMP::Init pins the origin
+    // (START_YR/START_JULIAN) to the date ERF's t = 0 corresponds to, and
+    // NOAHMP::Advance_With_State restages YR/JULIAN/DECLIN before every
+    // DriverMain(). NoahmpReadNamelistMod fills all of them from the mandatory
+    // namelist START_YEAR/MONTH/DAY/HOUR/MIN *only* while they still hold the
+    // -9999 sentinel below, so offline drivers and the Fortran regression tests
+    // (which never call Advance) get a real date instead of 2000-01-01.
+    //
+    // JULIAN is 1-based day-of-year plus the UTC fraction of the day:
+    // 1.0 == Jan 1 00Z. That is CAL_MON_DAY's convention (utility/CalMonDayMod.F90
+    // maps JULDAY = 1 -> Jan 1) and the same convention as ERF_Radiation's
+    // `calday`, so JULIAN can be handed to orbital_decl unchanged.
+    int START_YR = -9999;                              // year of the calendar origin
+    int YR       = -9999;                              // 4-digit year of the current model date
+    noahmp_real START_JULIAN = noahmp_real(-9999.0);   // day-of-year (+fraction) of the calendar origin
+    noahmp_real JULIAN       = noahmp_real(-9999.0);   // day-of-year (+fraction) of the current model date
+    noahmp_real DECLIN       = noahmp_real(-9999.0);   // solar declination [rad] (ERF_OrbCosZenith.H `delta`)
 }
 
 extern "C" {

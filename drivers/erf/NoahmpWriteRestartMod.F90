@@ -5,12 +5,23 @@ module NoahmpWriteRestartMod
 ! State is serialized at working precision (NF90_DOUBLE when kind_noahmp==8, else
 ! NF90_REAL); ISNOWXY is NF90_INT (needed to interpret the negative-indexed
 ! snow-layer arrays). Companion reader: NoahmpReadRestartMod.
+!
+! When the SLUCM urban tile is active (SF_URBAN_PHYSICS == 1) the urban canopy
+! prognostics are appended -- see dev/plan-slucm-coupling.md section 8.10. The
+! whole urban block is gated on SF_URBAN_PHYSICS == 1, so a non-urban run's
+! restart file is byte-for-byte what it was before urban restart I/O existed.
 
    use mpi
    use netcdf
    use Machine, only : kind_noahmp
    use NoahmpIOVarType
    use NoahmpFatalMod, only : check_nc, NoahmpIO_abort
+   ! GROPTION is a URBPARM.TBL switch filled by urban_param_init, so it is
+   ! defined by the time any restart is written (NoahmpUrbanInit runs during
+   ! NoahmpInitMain). It gates the green-roof prognostics below; it is read only
+   ! inside the SF_URBAN_PHYSICS == 1 branch, which is exactly when
+   ! urban_param_init has run.
+   use module_sf_urban, only : groption
 
    implicit none
 
@@ -55,6 +66,20 @@ module NoahmpWriteRestartMod
                              id_snfr, id_mc_bcphi, id_mc_bcpho, id_mc_ocphi, &    ! SNICAR freeze rate +
                              id_mc_ocpho, id_mc_dust1, id_mc_dust2, &             ! mass concentrations
                              id_mc_dust3, id_mc_dust4, id_mc_dust5
+   ! varids -- urban canopy (SLUCM, SF_URBAN_PHYSICS == 1). Defined only when
+   ! the urban tile is on, so a non-urban run's restart file is byte-identical
+   ! to what it was before urban restart I/O existed.
+   ! Set per dev/plan-slucm-coupling.md section 8.10: everything urban() carries
+   ! as INTENT(INOUT) with an unconditional `*P = *` prologue.
+   integer, save, private :: id_tr_urb, id_tb_urb, id_tg_urb, id_tc_urb, &        ! facet/canyon temps + humidity
+                             id_qc_urb, id_uc_urb, &
+                             id_xxxr_urb, id_xxxb_urb, id_xxxg_urb, id_xxxc_urb, &! M-O stability params
+                             id_trl_urb, id_tbl_urb, id_tgl_urb, &                ! thermal-storage memory
+                             id_cmr_sfcdif, id_chr_sfcdif, &                      ! SFCDIF_URB iteration state
+                             id_cmc_sfcdif, id_chc_sfcdif, &
+                             id_flxhumr_urb, id_flxhumb_urb, id_flxhumg_urb, &    ! surface hydrology memory
+                             id_drelr_urb, id_drelb_urb, id_drelg_urb, &
+                             id_cmcr_urb, id_tgr_urb, id_tgrl_urb, id_smr_urb     ! green roof (GROPTION == 1)
 
 contains
 
@@ -72,10 +97,24 @@ contains
       character(len=1)   :: lev_str
       character(len=512) :: filename
       logical :: ex
+      logical :: do_urban, do_urban_gr
 
       ! Match the NetCDF real type to the in-memory kind for a bit-exact round-trip.
       rtype = NF90_REAL
       if (kind_noahmp == 8) rtype = NF90_DOUBLE
+
+      ! Urban tile (SLUCM). Gated so a non-urban run writes exactly the same file
+      ! it wrote before urban restart I/O existed. The allocated() test guards
+      ! against a NoahmpIO that never went through NoahmpIOVarInitDefault (unit
+      ! test harnesses); NoahmpIOVarInitMod allocates the whole set under
+      ! SF_URBAN_PHYSICS == 1.
+      do_urban    = (NoahmpIO%SF_URBAN_PHYSICS == 1) .and. allocated(NoahmpIO%tr_urb2d)
+      ! Green-roof prognostics exist only under GROPTION = 1; with GROPTION = 0
+      ! urban() never touches them, so they stay at their sentinel and writing
+      ! them would only bloat the file. Read groption only when the urban tile
+      ! is on -- that is when urban_param_init has filled it.
+      do_urban_gr = .false.
+      if (do_urban) do_urban_gr = (groption == 1) .and. allocated(NoahmpIO%cmcr_urb2d)
 
       if (NoahmpIO%blkid == 0) then
          write (lev_str, '(I1.1)') NoahmpIO%LEVEL
@@ -104,6 +143,14 @@ contains
          ! Layer counts as global attributes for the read-side assert.
          call check_nc(nf90_put_att(ncid, NF90_GLOBAL, "NSOIL", NoahmpIO%NSOIL), "put_att NSOIL")
          call check_nc(nf90_put_att(ncid, NF90_GLOBAL, "NSNOW", NoahmpIO%NSNOW), "put_att NSNOW")
+         ! Which urban scheme produced this file. Written only when one is
+         ! active, so a SF_URBAN_PHYSICS = 0 run's file keeps exactly the
+         ! attribute set it had before urban restart I/O existed. The reader uses
+         ! it to explain a missing urban set rather than to gate anything, and
+         ! treats an absent attribute as 0.
+         if (NoahmpIO%SF_URBAN_PHYSICS /= 0) &
+            call check_nc(nf90_put_att(ncid, NF90_GLOBAL, "SF_URBAN_PHYSICS", NoahmpIO%SF_URBAN_PHYSICS), &
+                          "put_att SF_URBAN_PHYSICS")
 
          ! --- soil (NX, NSOIL, NY)
          call check_nc(nf90_def_var(ncid, "TSLB",     rtype, (/nx, nsoil_d, ny/), id_tslb),  "def_var TSLB")
@@ -271,6 +318,64 @@ contains
          if (allocated(NoahmpIO%MassConcDUST5XY)) &
             call check_nc(nf90_def_var(ncid, "MassConcDUST5XY", rtype, (/nx, nsnow_d, ny/), id_mc_dust5), "def_var MassConcDUST5XY")
 
+         ! --- urban canopy (SLUCM, SF_URBAN_PHYSICS == 1) ------------------
+         ! Without these a restarted run cold-starts the urban canopy from
+         ! urban_var_init (facets seeded from TSK/TSLB) and diverges silently.
+         if (do_urban) then
+            ! Canyon/facet state: roof, wall, road, canyon-air temperature and
+            ! canyon-air specific humidity.
+            call check_nc(nf90_def_var(ncid, "TR_URB2D", rtype, (/nx, ny/), id_tr_urb), "def_var TR_URB2D")
+            call check_nc(nf90_def_var(ncid, "TB_URB2D", rtype, (/nx, ny/), id_tb_urb), "def_var TB_URB2D")
+            call check_nc(nf90_def_var(ncid, "TG_URB2D", rtype, (/nx, ny/), id_tg_urb), "def_var TG_URB2D")
+            call check_nc(nf90_def_var(ncid, "TC_URB2D", rtype, (/nx, ny/), id_tc_urb), "def_var TC_URB2D")
+            call check_nc(nf90_def_var(ncid, "QC_URB2D", rtype, (/nx, ny/), id_qc_urb), "def_var QC_URB2D")
+            ! UC_URB2D is DIAGNOSTIC -- urban() recomputes it from UA before its
+            ! first use. Written for plotfile/history continuity across the
+            ! restart boundary only; it must not gate a bitwise comparison.
+            call check_nc(nf90_def_var(ncid, "UC_URB2D", rtype, (/nx, ny/), id_uc_urb), "def_var UC_URB2D")
+
+            ! Monin-Obukhov stability parameters carried between steps by the
+            ! SFCDIF_URB iteration (roof, wall, road, canyon).
+            call check_nc(nf90_def_var(ncid, "XXXR_URB2D", rtype, (/nx, ny/), id_xxxr_urb), "def_var XXXR_URB2D")
+            call check_nc(nf90_def_var(ncid, "XXXB_URB2D", rtype, (/nx, ny/), id_xxxb_urb), "def_var XXXB_URB2D")
+            call check_nc(nf90_def_var(ncid, "XXXG_URB2D", rtype, (/nx, ny/), id_xxxg_urb), "def_var XXXG_URB2D")
+            call check_nc(nf90_def_var(ncid, "XXXC_URB2D", rtype, (/nx, ny/), id_xxxc_urb), "def_var XXXC_URB2D")
+
+            ! Roof/wall/road layer temperatures -- the thermal-storage memory,
+            ! i.e. the urban signal itself. NSOIL is forced to 4 for SLUCM
+            ! (NoahmpUrbanInit aborts otherwise), so NSOIL == the hard-coded
+            ! num_roof/wall/road_layers and the NSOIL dimension is exact.
+            call check_nc(nf90_def_var(ncid, "TRL_URB3D", rtype, (/nx, nsoil_d, ny/), id_trl_urb), "def_var TRL_URB3D")
+            call check_nc(nf90_def_var(ncid, "TBL_URB3D", rtype, (/nx, nsoil_d, ny/), id_tbl_urb), "def_var TBL_URB3D")
+            call check_nc(nf90_def_var(ncid, "TGL_URB3D", rtype, (/nx, nsoil_d, ny/), id_tgl_urb), "def_var TGL_URB3D")
+
+            ! SFCDIF_URB exchange-coefficient iteration state. Relaxed with
+            ! WOLD = 0.15 against the previous step's value, so genuinely
+            ! prognostic; cold-start resets them to 1.0e-4.
+            call check_nc(nf90_def_var(ncid, "CMR_SFCDIF", rtype, (/nx, ny/), id_cmr_sfcdif), "def_var CMR_SFCDIF")
+            call check_nc(nf90_def_var(ncid, "CHR_SFCDIF", rtype, (/nx, ny/), id_chr_sfcdif), "def_var CHR_SFCDIF")
+            call check_nc(nf90_def_var(ncid, "CMC_SFCDIF", rtype, (/nx, ny/), id_cmc_sfcdif), "def_var CMC_SFCDIF")
+            call check_nc(nf90_def_var(ncid, "CHC_SFCDIF", rtype, (/nx, ny/), id_chc_sfcdif), "def_var CHC_SFCDIF")
+
+            ! Urban surface hydrology: previous-step evaporation and retained
+            ! water depth per facet. Their `*P = *` prologue in urban() is
+            ! unconditional, so they are prognostic at every option setting.
+            call check_nc(nf90_def_var(ncid, "FLXHUMR_URB2D", rtype, (/nx, ny/), id_flxhumr_urb), "def_var FLXHUMR_URB2D")
+            call check_nc(nf90_def_var(ncid, "FLXHUMB_URB2D", rtype, (/nx, ny/), id_flxhumb_urb), "def_var FLXHUMB_URB2D")
+            call check_nc(nf90_def_var(ncid, "FLXHUMG_URB2D", rtype, (/nx, ny/), id_flxhumg_urb), "def_var FLXHUMG_URB2D")
+            call check_nc(nf90_def_var(ncid, "DRELR_URB2D",   rtype, (/nx, ny/), id_drelr_urb),   "def_var DRELR_URB2D")
+            call check_nc(nf90_def_var(ncid, "DRELB_URB2D",   rtype, (/nx, ny/), id_drelb_urb),   "def_var DRELB_URB2D")
+            call check_nc(nf90_def_var(ncid, "DRELG_URB2D",   rtype, (/nx, ny/), id_drelg_urb),   "def_var DRELG_URB2D")
+         end if
+
+         ! --- urban green roof (GROPTION == 1 only) ------------------------
+         if (do_urban_gr) then
+            call check_nc(nf90_def_var(ncid, "CMCR_URB2D", rtype, (/nx, ny/),          id_cmcr_urb), "def_var CMCR_URB2D")
+            call check_nc(nf90_def_var(ncid, "TGR_URB2D",  rtype, (/nx, ny/),          id_tgr_urb),  "def_var TGR_URB2D")
+            call check_nc(nf90_def_var(ncid, "TGRL_URB3D", rtype, (/nx, nsoil_d, ny/), id_tgrl_urb), "def_var TGRL_URB3D")
+            call check_nc(nf90_def_var(ncid, "SMR_URB3D",  rtype, (/nx, nsoil_d, ny/), id_smr_urb),  "def_var SMR_URB3D")
+         end if
+
          call check_nc(nf90_enddef(ncid), "enddef")
       end if
 
@@ -396,6 +501,44 @@ contains
       if (allocated(NoahmpIO%MassConcDUST3XY)) call check_nc(nf90_put_var(ncid, id_mc_dust3, NoahmpIO%MassConcDUST3XY, start=(/start(1),1,start(2)/), count=(/count(1),NoahmpIO%NSNOW,count(2)/)), "put_var MassConcDUST3XY")
       if (allocated(NoahmpIO%MassConcDUST4XY)) call check_nc(nf90_put_var(ncid, id_mc_dust4, NoahmpIO%MassConcDUST4XY, start=(/start(1),1,start(2)/), count=(/count(1),NoahmpIO%NSNOW,count(2)/)), "put_var MassConcDUST4XY")
       if (allocated(NoahmpIO%MassConcDUST5XY)) call check_nc(nf90_put_var(ncid, id_mc_dust5, NoahmpIO%MassConcDUST5XY, start=(/start(1),1,start(2)/), count=(/count(1),NoahmpIO%NSNOW,count(2)/)), "put_var MassConcDUST5XY")
+
+      ! --- urban canopy (SLUCM); see the matching def_var block above --------
+      if (do_urban) then
+         call check_nc(nf90_put_var(ncid, id_tr_urb, NoahmpIO%tr_urb2d, start=start, count=count), "put_var TR_URB2D")
+         call check_nc(nf90_put_var(ncid, id_tb_urb, NoahmpIO%tb_urb2d, start=start, count=count), "put_var TB_URB2D")
+         call check_nc(nf90_put_var(ncid, id_tg_urb, NoahmpIO%tg_urb2d, start=start, count=count), "put_var TG_URB2D")
+         call check_nc(nf90_put_var(ncid, id_tc_urb, NoahmpIO%tc_urb2d, start=start, count=count), "put_var TC_URB2D")
+         call check_nc(nf90_put_var(ncid, id_qc_urb, NoahmpIO%qc_urb2d, start=start, count=count), "put_var QC_URB2D")
+         call check_nc(nf90_put_var(ncid, id_uc_urb, NoahmpIO%uc_urb2d, start=start, count=count), "put_var UC_URB2D")
+
+         call check_nc(nf90_put_var(ncid, id_xxxr_urb, NoahmpIO%xxxr_urb2d, start=start, count=count), "put_var XXXR_URB2D")
+         call check_nc(nf90_put_var(ncid, id_xxxb_urb, NoahmpIO%xxxb_urb2d, start=start, count=count), "put_var XXXB_URB2D")
+         call check_nc(nf90_put_var(ncid, id_xxxg_urb, NoahmpIO%xxxg_urb2d, start=start, count=count), "put_var XXXG_URB2D")
+         call check_nc(nf90_put_var(ncid, id_xxxc_urb, NoahmpIO%xxxc_urb2d, start=start, count=count), "put_var XXXC_URB2D")
+
+         call check_nc(nf90_put_var(ncid, id_trl_urb, NoahmpIO%trl_urb3d, start=(/start(1),1,start(2)/), count=(/count(1),NoahmpIO%NSOIL,count(2)/)), "put_var TRL_URB3D")
+         call check_nc(nf90_put_var(ncid, id_tbl_urb, NoahmpIO%tbl_urb3d, start=(/start(1),1,start(2)/), count=(/count(1),NoahmpIO%NSOIL,count(2)/)), "put_var TBL_URB3D")
+         call check_nc(nf90_put_var(ncid, id_tgl_urb, NoahmpIO%tgl_urb3d, start=(/start(1),1,start(2)/), count=(/count(1),NoahmpIO%NSOIL,count(2)/)), "put_var TGL_URB3D")
+
+         call check_nc(nf90_put_var(ncid, id_cmr_sfcdif, NoahmpIO%cmr_sfcdif, start=start, count=count), "put_var CMR_SFCDIF")
+         call check_nc(nf90_put_var(ncid, id_chr_sfcdif, NoahmpIO%chr_sfcdif, start=start, count=count), "put_var CHR_SFCDIF")
+         call check_nc(nf90_put_var(ncid, id_cmc_sfcdif, NoahmpIO%cmc_sfcdif, start=start, count=count), "put_var CMC_SFCDIF")
+         call check_nc(nf90_put_var(ncid, id_chc_sfcdif, NoahmpIO%chc_sfcdif, start=start, count=count), "put_var CHC_SFCDIF")
+
+         call check_nc(nf90_put_var(ncid, id_flxhumr_urb, NoahmpIO%flxhumr_urb2d, start=start, count=count), "put_var FLXHUMR_URB2D")
+         call check_nc(nf90_put_var(ncid, id_flxhumb_urb, NoahmpIO%flxhumb_urb2d, start=start, count=count), "put_var FLXHUMB_URB2D")
+         call check_nc(nf90_put_var(ncid, id_flxhumg_urb, NoahmpIO%flxhumg_urb2d, start=start, count=count), "put_var FLXHUMG_URB2D")
+         call check_nc(nf90_put_var(ncid, id_drelr_urb,   NoahmpIO%drelr_urb2d,   start=start, count=count), "put_var DRELR_URB2D")
+         call check_nc(nf90_put_var(ncid, id_drelb_urb,   NoahmpIO%drelb_urb2d,   start=start, count=count), "put_var DRELB_URB2D")
+         call check_nc(nf90_put_var(ncid, id_drelg_urb,   NoahmpIO%drelg_urb2d,   start=start, count=count), "put_var DRELG_URB2D")
+      end if
+
+      if (do_urban_gr) then
+         call check_nc(nf90_put_var(ncid, id_cmcr_urb, NoahmpIO%cmcr_urb2d, start=start, count=count), "put_var CMCR_URB2D")
+         call check_nc(nf90_put_var(ncid, id_tgr_urb,  NoahmpIO%tgr_urb2d,  start=start, count=count), "put_var TGR_URB2D")
+         call check_nc(nf90_put_var(ncid, id_tgrl_urb, NoahmpIO%tgrl_urb3d, start=(/start(1),1,start(2)/), count=(/count(1),NoahmpIO%NSOIL,count(2)/)), "put_var TGRL_URB3D")
+         call check_nc(nf90_put_var(ncid, id_smr_urb,  NoahmpIO%smr_urb3d,  start=(/start(1),1,start(2)/), count=(/count(1),NoahmpIO%NSOIL,count(2)/)), "put_var SMR_URB3D")
+      end if
 
       if (NoahmpIO%blkid == (maxblocks-1)) then
          call check_nc(nf90_close(ncid), "close")

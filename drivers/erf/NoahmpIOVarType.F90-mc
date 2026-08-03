@@ -28,7 +28,11 @@ module NoahmpIOVarType
 
     @NoahmpMacro:FortranStorageFields(m_noahmpio);
 
-    integer                                                ::  YR                  ! 4-digit year
+    ! NOTE: YR, JULIAN and DECLIN used to be declared here. They are now COUPLED
+    ! members (see the @NoahmpMacro:Source contract in NoahmpIO.H-mc), i.e.
+    ! C++-owned pointers wired by NoahmpIOScalarInitDefault_fi, so every Fortran
+    ! write to them is a write through that pointer and must be sequenced after
+    ! ScalarInitDefault(). ERF stages them from its own clock each timestep.
     integer                                                ::  ICE                 ! Sea-ice point
     integer                                                ::  ISICE               ! land cover category for ice
     integer                                                ::  ISURBAN             ! land cover category for urban
@@ -63,7 +67,6 @@ module NoahmpIOVarType
     integer                                                ::  IOPT_SCF            ! snow cover fraction (1->NiuYang07; 2->Abolafia-Rosenzweig2025)
     integer                                                ::  IOPT_WETLAND        ! wetland model option (0->off; 1->Zhang2022 fixed parameter; 2->Zhang2022 read in 2D parameter)
     real(kind=kind_noahmp)                                 ::  XICE_THRESHOLD      ! fraction of grid determining seaice
-    real(kind=kind_noahmp)                                 ::  JULIAN              ! Julian day
     real(kind=kind_noahmp)                                 ::  DX                  ! horizontal grid spacing [m]
     real(kind=kind_noahmp)                                 ::  soiltstep           ! soil time step (s) (default=0: same as main NoahMP timstep)
     logical                                                ::  FNDSNOWH            ! snow depth present in input
@@ -328,8 +331,11 @@ module NoahmpIOVarType
     integer                                                ::  IRI_URBAN            ! urban irrigation flag (move from module_sf_urban to here)
     real(kind=kind_noahmp)                                 ::  GMT                  ! Hour of day (fractional) (needed for urban)
     integer                                                ::  JULDAY               ! Integer day (needed for urban)
-    real(kind=kind_noahmp), allocatable, dimension(:,:)    ::  HRANG                ! hour angle (needed for urban)
-    real(kind=kind_noahmp)                                 ::  DECLIN               ! declination (needed for urban)
+    real(kind=kind_noahmp), allocatable, dimension(:,:)    ::  HRANG                ! solar hour angle [rad], derived per column from JULIAN + XLONG by NoahmpUrbanDriverMain
+    ! DECLIN is a COUPLED member now (contract block in NoahmpIO.H-mc): ERF
+    ! computes it with orbital_decl (Source/PhysicsInterfaces/Radiation/ERF_OrbCosZenith.H)
+    ! and stages it every timestep. GMT/JULDAY below stay Fortran-side; the urban
+    ! driver derives them from JULIAN so they cannot drift from it.
     integer                                                ::  num_roof_layers = 4  ! roof layer number
     integer                                                ::  num_road_layers = 4  ! road layer number
     integer                                                ::  num_wall_layers = 4  ! wall layer number

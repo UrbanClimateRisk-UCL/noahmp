@@ -4,16 +4,50 @@ module NoahmpReadRestartMod
 ! overwriting cold-init state with the checkpointed values for a bitwise restart.
 ! Optional fields are read only if present in the file and allocated (a missing
 ! varid is skipped). Layer counts are asserted against the file.
+!
+! Urban canopy (SLUCM, SF_URBAN_PHYSICS == 1), dev/plan-slucm-coupling.md 8.10:
+!
+!   * Ordering makes this the *only* place the urban canopy is restored, and it
+!     is also what neutralises plan risk 7.9. ERF's sequence is Init() (which
+!     runs NoahmpInitMain -> NoahmpUrbanInit -> urban_var_init, deliberately
+!     outside the restart_flag guard, NoahmpInitMainMod.F90:278-285) and only
+!     THEN Read_Lsm_Restart (ERF_Checkpoint.cpp:1053-1058). urban_var_init
+!     re-seeds QC_URB2D = 0.01 (module_sf_urban.F90:3876, outside its own
+!     `IF (.not.restart)` guard at :3878) and likewise re-seeds TC/TR/TB/TG,
+!     TS_URB2D and TRL/TBL/TGL/TGRL/SMR from TSK/TSLB (:3902-3959, also outside
+!     the guard) -- but every one of those is read back below, so the clobber is
+!     overwritten before the first Advance. This is exactly the "cold-init then
+!     overwrite" invariant of dev/spec-noahmp-io.md section 4 item 2. The
+!     corollary is a hard requirement on this file: any urban field that
+!     urban_var_init writes unconditionally MUST be restored here, or it is
+!     silently cold-started on every restart.
+!   * Every urban read is optional and warns rather than aborting: a checkpoint
+!     written before urban restart I/O existed has none of these variables, and
+!     must still restart (the urban canopy then cold-starts, which the warning
+!     says out loud).
 
    use mpi
    use netcdf
    use Machine, only : kind_noahmp, c_kind_noahmp
    use NoahmpIOVarType
    use NoahmpFatalMod, only : check_nc, NoahmpIO_abort
+   ! GROPTION comes from URBPARM.TBL via urban_param_init, which NoahmpUrbanInit
+   ! has already run by the time any restart is read. Only referenced inside the
+   ! SF_URBAN_PHYSICS == 1 branch below.
+   use module_sf_urban, only : groption
 
    implicit none
 
    integer, save, private :: ncid
+
+   ! SF_URBAN_PHYSICS recorded in the file being read (0 if the attribute is
+   ! absent, i.e. a checkpoint that predates urban restart I/O). Set on block 0,
+   ! which is always processed first, exactly like ncid above.
+   integer, save, private :: file_sf_urban = 0
+
+   ! Warn at most once per process about urban fields missing from the
+   ! checkpoint; without this every block would repeat the same message.
+   logical, save, private :: urban_missing_warned = .false.
 
 contains
 
@@ -27,6 +61,8 @@ contains
 
       integer :: ierr, start(2), count(2)
       integer :: file_nsoil, file_nsnow
+      integer :: nmiss
+      logical :: do_urban, do_urban_gr
       character(len=1)   :: lev_str
       character(len=512) :: filename
 
@@ -49,10 +85,22 @@ contains
                      file_nsoil, file_nsnow, " run=", NoahmpIO%NSOIL, NoahmpIO%NSNOW
             call NoahmpIO_abort()
          end if
+
+         ! Which urban scheme wrote the file. Deliberately NOT check_nc'd and
+         ! never fatal: pre-urban checkpoints have no such attribute, and a
+         ! mismatch is a warning below, not an abort.
+         ierr = nf90_get_att(ncid, NF90_GLOBAL, "SF_URBAN_PHYSICS", file_sf_urban)
+         if (ierr /= nf90_noerr) file_sf_urban = 0
       end if
 
       start = (/NoahmpIO%xstart-NoahmpIO%xoffset+1, NoahmpIO%ystart-NoahmpIO%yoffset+1/)
       count = (/NoahmpIO%xend-NoahmpIO%xstart+1,    NoahmpIO%yend-NoahmpIO%ystart+1/)
+
+      ! Urban gates -- mirror of the write side. allocated() covers a NoahmpIO
+      ! that never went through NoahmpIOVarInitDefault (unit test harnesses).
+      do_urban    = (NoahmpIO%SF_URBAN_PHYSICS == 1) .and. allocated(NoahmpIO%tr_urb2d)
+      do_urban_gr = .false.
+      if (do_urban) do_urban_gr = (groption == 1) .and. allocated(NoahmpIO%cmcr_urb2d)
 
       ! --- soil
       call get3d(ncid, "TSLB",  NoahmpIO%TSLB,  start, count, NoahmpIO%NSOIL, .true.)
@@ -180,6 +228,69 @@ contains
       if (allocated(NoahmpIO%MassConcDUST4XY)) call get3d(ncid, "MassConcDUST4XY", NoahmpIO%MassConcDUST4XY, start, count, NoahmpIO%NSNOW, .false.)
       if (allocated(NoahmpIO%MassConcDUST5XY)) call get3d(ncid, "MassConcDUST5XY", NoahmpIO%MassConcDUST5XY, start, count, NoahmpIO%NSNOW, .false.)
 
+      ! --- urban canopy (SLUCM, SF_URBAN_PHYSICS == 1) ----------------------
+      ! Restores the state urban_var_init just cold-seeded (see the module
+      ! header). Every read is optional and counted: a checkpoint written before
+      ! urban restart I/O existed simply has none of these, and the run must
+      ! still start -- loudly, from cold urban state, not by aborting.
+      if (do_urban) then
+         nmiss = 0
+
+         call get2d(ncid, "TR_URB2D", NoahmpIO%tr_urb2d, start, count, .false., nmiss)
+         call get2d(ncid, "TB_URB2D", NoahmpIO%tb_urb2d, start, count, .false., nmiss)
+         call get2d(ncid, "TG_URB2D", NoahmpIO%tg_urb2d, start, count, .false., nmiss)
+         call get2d(ncid, "TC_URB2D", NoahmpIO%tc_urb2d, start, count, .false., nmiss)
+         ! QC_URB2D specifically undoes urban_var_init's unconditional
+         ! QC_URB2D = 0.01 (plan risk 7.9); see the module header.
+         call get2d(ncid, "QC_URB2D", NoahmpIO%qc_urb2d, start, count, .false., nmiss)
+         ! Diagnostic; restored only so a plotfile written before the first
+         ! post-restart Advance is continuous. Never a bitwise criterion.
+         call get2d(ncid, "UC_URB2D", NoahmpIO%uc_urb2d, start, count, .false., nmiss)
+
+         call get2d(ncid, "XXXR_URB2D", NoahmpIO%xxxr_urb2d, start, count, .false., nmiss)
+         call get2d(ncid, "XXXB_URB2D", NoahmpIO%xxxb_urb2d, start, count, .false., nmiss)
+         call get2d(ncid, "XXXG_URB2D", NoahmpIO%xxxg_urb2d, start, count, .false., nmiss)
+         call get2d(ncid, "XXXC_URB2D", NoahmpIO%xxxc_urb2d, start, count, .false., nmiss)
+
+         ! Thermal-storage memory -- the urban signal. NSOIL == 4 is enforced by
+         ! NoahmpUrbanInit, and the file's NSOIL is already asserted above.
+         call get3d(ncid, "TRL_URB3D", NoahmpIO%trl_urb3d, start, count, NoahmpIO%NSOIL, .false., nmiss)
+         call get3d(ncid, "TBL_URB3D", NoahmpIO%tbl_urb3d, start, count, NoahmpIO%NSOIL, .false., nmiss)
+         call get3d(ncid, "TGL_URB3D", NoahmpIO%tgl_urb3d, start, count, NoahmpIO%NSOIL, .false., nmiss)
+
+         ! SFCDIF_URB iteration state (relaxed with WOLD = 0.15); cold start
+         ! resets these to 1.0e-4 in NoahmpIOVarInitMod.
+         call get2d(ncid, "CMR_SFCDIF", NoahmpIO%cmr_sfcdif, start, count, .false., nmiss)
+         call get2d(ncid, "CHR_SFCDIF", NoahmpIO%chr_sfcdif, start, count, .false., nmiss)
+         call get2d(ncid, "CMC_SFCDIF", NoahmpIO%cmc_sfcdif, start, count, .false., nmiss)
+         call get2d(ncid, "CHC_SFCDIF", NoahmpIO%chc_sfcdif, start, count, .false., nmiss)
+
+         call get2d(ncid, "FLXHUMR_URB2D", NoahmpIO%flxhumr_urb2d, start, count, .false., nmiss)
+         call get2d(ncid, "FLXHUMB_URB2D", NoahmpIO%flxhumb_urb2d, start, count, .false., nmiss)
+         call get2d(ncid, "FLXHUMG_URB2D", NoahmpIO%flxhumg_urb2d, start, count, .false., nmiss)
+         call get2d(ncid, "DRELR_URB2D",   NoahmpIO%drelr_urb2d,   start, count, .false., nmiss)
+         call get2d(ncid, "DRELB_URB2D",   NoahmpIO%drelb_urb2d,   start, count, .false., nmiss)
+         call get2d(ncid, "DRELG_URB2D",   NoahmpIO%drelg_urb2d,   start, count, .false., nmiss)
+
+         ! Green roof: only prognostic under GROPTION = 1 (module_sf_urban.F90:
+         ! 1390-1395), and only written then.
+         if (do_urban_gr) then
+            call get2d(ncid, "CMCR_URB2D", NoahmpIO%cmcr_urb2d, start, count, .false., nmiss)
+            call get2d(ncid, "TGR_URB2D",  NoahmpIO%tgr_urb2d,  start, count, .false., nmiss)
+            call get3d(ncid, "TGRL_URB3D", NoahmpIO%tgrl_urb3d, start, count, NoahmpIO%NSOIL, .false., nmiss)
+            call get3d(ncid, "SMR_URB3D",  NoahmpIO%smr_urb3d,  start, count, NoahmpIO%NSOIL, .false., nmiss)
+         end if
+
+         if (nmiss > 0 .and. .not. urban_missing_warned) then
+            print *, "NoahmpReadRestart: WARNING: this run has SF_URBAN_PHYSICS = 1 but ", &
+                     nmiss, " urban field(s) are absent from the checkpoint (the file"
+            print *, "   reports SF_URBAN_PHYSICS =", file_sf_urban, "). Those fields keep their"
+            print *, "   urban_var_init cold-start values, so the urban canopy restarts from a"
+            print *, "   cold thermal-storage profile and the run will NOT be bitwise."
+            urban_missing_warned = .true.
+         end if
+      end if
+
       if (NoahmpIO%blkid == (maxblocks-1)) then
          call check_nc(nf90_close(ncid), "close")
       end if
@@ -188,12 +299,16 @@ contains
 
    ! helpers
 
-   subroutine get2d(nc, name, arr, start, count, required)
+   ! `nmiss`, where present, counts optional variables absent from the file and
+   ! names each one once per process. Absent from every pre-existing call site,
+   ! so their behaviour is unchanged.
+   subroutine get2d(nc, name, arr, start, count, required, nmiss)
       integer,          intent(in)    :: nc
       character(len=*), intent(in)    :: name
       real(kind=kind_noahmp), intent(inout) :: arr(:,:)
       integer,          intent(in)    :: start(2), count(2)
       logical,          intent(in)    :: required
+      integer, optional, intent(inout):: nmiss
       integer :: vid, ierr
       ierr = nf90_inq_varid(nc, name, vid)
       if (ierr /= nf90_noerr) then
@@ -201,6 +316,7 @@ contains
             print *, "NoahmpReadRestart: missing required var ", trim(name)
             call NoahmpIO_abort()
          end if
+         call note_missing(name, nmiss)
          return
       end if
       ierr = nf90_get_var(nc, vid, arr, start=start, count=count)
@@ -256,12 +372,13 @@ contains
       end if
    end subroutine get2di
 
-   subroutine get3d(nc, name, arr, start, count, nk, required)
+   subroutine get3d(nc, name, arr, start, count, nk, required, nmiss)
       integer,          intent(in)    :: nc
       character(len=*), intent(in)    :: name
       real(kind=kind_noahmp), intent(inout) :: arr(:,:,:)
       integer,          intent(in)    :: start(2), count(2), nk
       logical,          intent(in)    :: required
+      integer, optional, intent(inout):: nmiss
       integer :: vid, ierr
       ierr = nf90_inq_varid(nc, name, vid)
       if (ierr /= nf90_noerr) then
@@ -269,6 +386,7 @@ contains
             print *, "NoahmpReadRestart: missing required var ", trim(name)
             call NoahmpIO_abort()
          end if
+         call note_missing(name, nmiss)
          return
       end if
       ierr = nf90_get_var(nc, vid, arr, start=(/start(1),1,start(2)/), &
@@ -278,5 +396,16 @@ contains
          call NoahmpIO_abort()
       end if
    end subroutine get3d
+
+   ! Record an optional variable that the checkpoint does not carry. Silent
+   ! (and a no-op) unless the caller opted in by passing a counter.
+   subroutine note_missing(name, nmiss)
+      character(len=*),  intent(in)    :: name
+      integer, optional, intent(inout) :: nmiss
+      if (.not. present(nmiss)) return
+      nmiss = nmiss + 1
+      if (.not. urban_missing_warned) &
+         print *, "NoahmpReadRestart: absent from checkpoint, keeping cold-start value: ", trim(name)
+   end subroutine note_missing
 
 end module NoahmpReadRestartMod

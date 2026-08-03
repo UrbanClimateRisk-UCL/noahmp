@@ -43,7 +43,7 @@ program test_io_restart_step
 
   use iso_c_binding,        only : C_INT
   use netcdf
-  use Machine,              only : kind_noahmp, c_kind_noahmp
+  use Machine,              only : kind_noahmp, c_kind_noahmp, undefined_int, undefined_real
   use NoahmpIO_fi,          only : NoahmpIO_vect, NoahmpIOTypeVectInit_fi
   use NoahmpIOVarType,      only : NoahmpIO_type
   use NoahmpIOVarInitMod,   only : NoahmpIOVarInitDefault
@@ -349,8 +349,15 @@ contains
     call setr(blk%DTBL, 3600.0_c_kind_noahmp)
     call setr(blk%ZLVL, 10.0_c_kind_noahmp)
 
-    blk%YR     = 2023
-    blk%JULIAN = 229.0_kind_noahmp
+    ! Coupled (C++-owned) pointer scalars: allocate them like the rest, or the
+    ! assignment writes through an unassociated pointer. Left at the sentinel so
+    ! NoahmpReadNamelist derives the date from the staged namelist.erf start
+    ! date -- this program never calls the ERF-side Advance that would stage it.
+    call seti(blk%START_YR,     undefined_int)
+    call setr(blk%START_JULIAN, undefined_real)
+    call seti(blk%YR,           undefined_int)
+    call setr(blk%JULIAN,       undefined_real)
+    call setr(blk%DECLIN,       undefined_real)
 
     call NoahmpReadNamelist(blk)
 

@@ -49,7 +49,7 @@ module NoahmpUrbanDriverMainMod
   use NoahmpIOVarType
   use NoahmpFatalMod,     only : NoahmpIO_abort
   use CalMonDayMod,       only : cal_mon_day
-  use NoahmpUrbanShimMod, only : KARMAN
+  use NoahmpUrbanShimMod, only : KARMAN, piconst
   use module_sf_urban,    only : urban, urban_param_init, urban_var_init,   &
                                  KIND_URBAN_REAL, ICATE,                    &
                                  TREEOPTION, groption,                      &
@@ -333,6 +333,29 @@ contains
     NSOIL  = NoahmpIO%NSOIL
     NUMRAD = NoahmpIO%numrad
 
+    ! ------------------------------------------------------------------
+    ! Calendar / solar geometry.
+    !
+    ! JULIAN, YR and DECLIN are coupled scalars staged by the host every
+    ! timestep (ERF_NOAHMP_Advance.cpp). SLUCM's whole shadow model keys off
+    ! them, so refuse to run on the -9999 sentinel rather than silently casting
+    ! shadows for 2000-01-01 (which is what this code would have done before the
+    ! calendar was wired -- see dev/plan-slucm-coupling.md section 6, Phase 0).
+    ! ------------------------------------------------------------------
+    if ( NoahmpIO%JULIAN == undefined_real .or. NoahmpIO%YR == undefined_int .or. &
+         NoahmpIO%DECLIN == undefined_real ) then
+       write(*,*) 'FATAL: SF_URBAN_PHYSICS = 1 (SLUCM) requires a staged calendar; got'
+       write(*,*) '       YR = ', NoahmpIO%YR, ' JULIAN = ', NoahmpIO%JULIAN, &
+                  ' DECLIN = ', NoahmpIO%DECLIN
+       write(*,*) '       The host must set NoahmpIO YR/JULIAN/DECLIN before DriverMain().'
+       call NoahmpIO_abort()
+    endif
+
+    ! GMT and JULDAY stay Fortran-side; derive them from the staged JULIAN so
+    ! they cannot drift from it (both are WRF-facing diagnostics only).
+    NoahmpIO%JULDAY = int(NoahmpIO%JULIAN)
+    NoahmpIO%GMT    = (NoahmpIO%JULIAN - real(int(NoahmpIO%JULIAN), kind_noahmp)) * 24.0
+
     allocate(HFX_RURAL   (ITS:ITE, JTS:JTE), QFX_RURAL   (ITS:ITE, JTS:JTE))
     allocate(LH_RURAL    (ITS:ITE, JTS:JTE), GRDFLX_RURAL(ITS:ITE, JTS:JTE))
     allocate(ALB_RURAL   (ITS:ITE, JTS:JTE), EMISS_RURAL (ITS:ITE, JTS:JTE))
@@ -399,9 +422,40 @@ contains
                     (287.04 * TA_URB * (1.0 + 0.61 * QA_URB))                 ! [kg/m3]
         ZA_URB    = 0.5 * NoahmpIO%DZ8W(I,1,J)                                ! [m]
         DELT_URB  = NoahmpIO%DTBL                                             ! [s]
+        ! urban() wants latitude in DEGREES (it does FAI = XLAT*PI/180. at
+        ! module_sf_urban.F90:1107 and documents "XLAT [deg]" at :224).
+        ! NoahmpIO%XLAT is read straight out of the wrfinput XLAT variable
+        ! (NoahmpReadLandMod.F90:185), which WRF stores in degrees, and ERF
+        ! never writes it -- so no conversion is needed here.
+        ! (dev/plan-slucm-coupling.md section 4 says "ERF holds radians"; that is
+        ! wrong for both NoahmpIO%XLAT and ERF's own lat_m, which is filled in
+        ! degrees at ERF_InitFromWRFInput.cpp:753 and converted to radians only
+        ! at the point of use. Only the contract comment in NoahmpIO.H-mc says
+        ! "radians", and it is stale.)
         XLAT_URB  = NoahmpIO%XLAT(I,J)                                        ! [deg]
         COSZ_URB  = NoahmpIO%COSZEN(I,J)
-        OMG_URB   = NoahmpIO%HRANG(I,J)                                       ! hour angle [rad]
+
+        ! Solar hour angle. Nothing upstream produces one: ERF_OrbCosZenith.H
+        ! only exposes the declination (orbital_decl's `delta`, staged into
+        ! NoahmpIO%DECLIN), and the `h` inside orbital_avg_cos_zenith is the
+        ! half-day length, not an hour angle. So derive it here from the wired
+        ! calendar and the column longitude:
+        !
+        !     OMG = 2*pi*frac(JULIAN) + lon_rad - pi                [rad]
+        !
+        ! frac(JULIAN) is the UTC fraction of the day, so
+        ! OMG*12/pi = UTC_hour + lon_deg/15 - 12 = local solar time - 12, and
+        ! urban()'s tloc = mod(int(OMG/PI*180./15.+12.+0.5),24)
+        ! (module_sf_urban.F90:784) is therefore local solar time rounded to the
+        ! nearest hour -- 12 at local solar noon, which is the identity the
+        ! anthropogenic-heat and irrigation diurnal profiles are indexed on.
+        ! XLONG comes from the wrfinput in degrees (NoahmpReadLandMod.F90:187).
+        ! Normalised to (-pi, pi]; every use inside urban() is either periodic
+        ! (SIN/COS at :1111-1112) or already wrapped (the mod above).
+        OMG_URB   = 2.0 * piconst * (NoahmpIO%JULIAN - real(int(NoahmpIO%JULIAN), kind_noahmp)) &
+                  + NoahmpIO%XLONG(I,J) * piconst / 180.0 - piconst
+        OMG_URB   = modulo(OMG_URB + piconst, 2.0*piconst) - piconst
+        NoahmpIO%HRANG(I,J) = OMG_URB                                         ! hour angle [rad]
         ZNT_URB   = NoahmpIO%ZNT(I,J)
 
         LSOLAR_URB = .false.

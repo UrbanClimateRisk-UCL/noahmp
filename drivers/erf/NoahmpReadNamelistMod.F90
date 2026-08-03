@@ -210,6 +210,42 @@ contains
         call NoahmpIO_abort()
     endif
 
+    ! ------------------------------------------------------------------------
+    ! Calendar. START_YR/START_JULIAN (the origin) and YR/JULIAN (the current
+    ! model date) are COUPLED scalars -- C++-owned pointers, already wired by
+    ! the time this routine runs (ERF_NOAHMP_Init.cpp calls ScalarInitDefault()
+    ! before ReadNamelist()). ERF owns the clock and is authoritative: it pins
+    ! the origin at init and restages YR/JULIAN/DECLIN before every DriverMain.
+    !
+    ! Fill from the namelist ONLY while the sentinel is still there, so a host
+    ! that staged first always wins, and so drivers that never call Advance
+    ! (offline runs, the drivers/erf/tests suite) still get a real date. This is
+    ! the same idiom as the ZLVL fallback a few lines below. Historically these
+    ! were hard-coded to 2000-01-01 in NoahmpIOVarInitMod and never advanced,
+    ! which pinned DYNAMIC_VEG_OPTION = 4 phenology to January (PhenologyMainMod
+    ! interpolates monthly LAI from DayJulianInYear) and left the urban
+    ! irrigation trigger permanently off.
+    !
+    ! JULIAN is 1-based day-of-year plus the UTC fraction of the day
+    ! (1.0 == Jan 1 00Z), matching CAL_MON_DAY (utility/CalMonDayMod.F90).
+    ! ------------------------------------------------------------------------
+    if (NoahmpIO%START_JULIAN == undefined_real) then
+       NoahmpIO%START_YR     = start_year
+       NoahmpIO%START_JULIAN = DayOfYearFraction(start_year, start_month, start_day, &
+                                                 max(start_hour, 0), max(start_min, 0))
+       if (NoahmpIO%rank == 0) &
+          write(*,'(" ***** Noah-MP: host did not stage a calendar origin; using the namelist start date ",  &
+                    &I4.4,"-",I2.2,"-",I2.2," ",I2.2,":",I2.2," UTC (JULIAN = ",F12.6,").")')                &
+                    start_year, start_month, start_day, max(start_hour,0), max(start_min,0),                 &
+                    NoahmpIO%START_JULIAN
+    endif
+
+    ! Seed the current model date from the origin unless the host staged one.
+    if (NoahmpIO%JULIAN == undefined_real) then
+       NoahmpIO%YR     = NoahmpIO%START_YR
+       NoahmpIO%JULIAN = NoahmpIO%START_JULIAN
+    endif
+
     ! Prefer an externally set ERF-coupled zlvl; otherwise fall back to the namelist
     ! value, but announce it -- an unstaged reference height means DZ8W=2*ZLVL no
     ! longer matches where the host samples the forcing (see NoahmpDriverMainMod:55).
@@ -471,5 +507,36 @@ contains
     NoahmpIO%forcing_name_DUST5                = forcing_name_DUST5
 
   end subroutine NoahmpReadNamelist
+
+
+  !> 1-based day-of-year plus the UTC fraction of the day, i.e. the JULIAN
+  !> convention used throughout drivers/erf: 1.0 == Jan 1 00Z.
+  !>
+  !> The leap rule is the full Gregorian one (NoahmpDriverMainMod uses the same
+  !> 4/100/400 test when it computes NumDayInYear). Note that CAL_MON_DAY, the
+  !> inverse mapping, tests only mod(year,4) -- an upstream Noah-MP quirk that
+  !> is harmless for the 1901-2099 range but is why this function does not just
+  !> reuse its MONTH table.
+  pure function DayOfYearFraction(yr, mon, day, hour, minute) result(julian)
+
+    implicit none
+
+    integer, intent(in)    :: yr, mon, day, hour, minute
+    real(kind=kind_noahmp) :: julian
+    integer                :: mdays(12), m
+    logical                :: leap
+
+    mdays = (/31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31/)
+    leap  = (mod(yr,4) == 0) .and. ((mod(yr,100) /= 0) .or. (mod(yr,400) == 0))
+    if (leap) mdays(2) = 29
+
+    julian = real(day, kind_noahmp)
+    do m = 1, min(max(mon,1),12) - 1
+       julian = julian + real(mdays(m), kind_noahmp)
+    end do
+    julian = julian + (real(hour, kind_noahmp)*3600.0_kind_noahmp +   &
+                       real(minute, kind_noahmp)*60.0_kind_noahmp) / 86400.0_kind_noahmp
+
+  end function DayOfYearFraction
 
 end module NoahmpReadNamelistMod
