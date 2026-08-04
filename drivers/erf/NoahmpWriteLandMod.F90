@@ -17,7 +17,10 @@ module NoahmpWriteLandMod
                              t2mvxy, t2mbxy, q2mvxy, q2mbxy, tradxy, &
                              fvegxy, tgvxy, tgbxy, shgxy, shcxy, &
                              evgxy, evcxy, trxy, runsfxy, runsbxy, &
-                             ecanxy, edirxy, etranxy, fsaxy, rs, z0, znt
+                             ecanxy, edirxy, etranxy, fsaxy, rs, z0, znt, &
+                             ! urban tile diagnostics (SF_URBAN_PHYSICS > 0)
+                             sh_urb, lh_urb, g_urb, rn_urb, ts_urb, &
+                             ust_urb, frc_urb, utype_urb
 
 contains
 
@@ -106,6 +109,29 @@ contains
          call check_nc(nf90_def_var(ncid, "RS", NF90_FLOAT, (/nx, ny/), rs), "def_var RS")
          call check_nc(nf90_def_var(ncid, "Z0", NF90_FLOAT, (/nx, ny/), z0), "def_var Z0")
          call check_nc(nf90_def_var(ncid, "ZNT", NF90_FLOAT, (/nx, ny/), znt), "def_var ZNT")
+
+         ! Urban tile diagnostics. The blend in NoahmpUrbanDriverMainMod
+         ! overwrites HFX/LH/GRDFLX/TSK with tile-weighted values but leaves
+         ! FSAXY/FIRAXY as the rural tile's, so the surface energy balance
+         ! cannot be closed on an urban cell from the blended fields alone.
+         ! RN_URB/SH_URB/LH_URB/G_URB are urban()'s own budget terms and do
+         ! close; FRC_URB2D is the weight the blend used. Together they make
+         ! the closure falsifiable -- see plan-slucm-coupling.md section 8.
+         ! Guarded because the arrays are only allocated under
+         ! SF_URBAN_PHYSICS > 0 (NoahmpIOVarInitMod), and the value is a
+         ! namelist global so every rank takes the same branch of this
+         ! collective define.
+         if ( NoahmpIO%SF_URBAN_PHYSICS > 0 ) then
+            call check_nc(nf90_def_var(ncid, "SH_URB2D",  NF90_FLOAT, (/nx, ny/), sh_urb),  "def_var SH_URB2D")
+            call check_nc(nf90_def_var(ncid, "LH_URB2D",  NF90_FLOAT, (/nx, ny/), lh_urb),  "def_var LH_URB2D")
+            call check_nc(nf90_def_var(ncid, "G_URB2D",   NF90_FLOAT, (/nx, ny/), g_urb),   "def_var G_URB2D")
+            call check_nc(nf90_def_var(ncid, "RN_URB2D",  NF90_FLOAT, (/nx, ny/), rn_urb),  "def_var RN_URB2D")
+            call check_nc(nf90_def_var(ncid, "TS_URB2D",  NF90_FLOAT, (/nx, ny/), ts_urb),  "def_var TS_URB2D")
+            call check_nc(nf90_def_var(ncid, "UST_URB2D", NF90_FLOAT, (/nx, ny/), ust_urb), "def_var UST_URB2D")
+            call check_nc(nf90_def_var(ncid, "FRC_URB2D", NF90_FLOAT, (/nx, ny/), frc_urb), "def_var FRC_URB2D")
+            call check_nc(nf90_def_var(ncid, "UTYPE_URB2D", NF90_INT, (/nx, ny/), utype_urb), "def_var UTYPE_URB2D")
+         end if
+
          call check_nc(nf90_enddef(ncid), "enddef")
       end if
 
@@ -165,6 +191,17 @@ contains
       call check_nc(nf90_put_var(ncid, rs, NoahmpIO%RS, start=start, count=count), "put_var RS")
       call check_nc(nf90_put_var(ncid, z0, NoahmpIO%Z0, start=start, count=count), "put_var Z0")
       call check_nc(nf90_put_var(ncid, znt, NoahmpIO%ZNT, start=start, count=count), "put_var ZNT")
+
+      if ( NoahmpIO%SF_URBAN_PHYSICS > 0 ) then
+         call check_nc(nf90_put_var(ncid, sh_urb,  NoahmpIO%sh_urb2d,  start=start, count=count), "put_var SH_URB2D")
+         call check_nc(nf90_put_var(ncid, lh_urb,  NoahmpIO%lh_urb2d,  start=start, count=count), "put_var LH_URB2D")
+         call check_nc(nf90_put_var(ncid, g_urb,   NoahmpIO%g_urb2d,   start=start, count=count), "put_var G_URB2D")
+         call check_nc(nf90_put_var(ncid, rn_urb,  NoahmpIO%rn_urb2d,  start=start, count=count), "put_var RN_URB2D")
+         call check_nc(nf90_put_var(ncid, ts_urb,  NoahmpIO%ts_urb2d,  start=start, count=count), "put_var TS_URB2D")
+         call check_nc(nf90_put_var(ncid, ust_urb, NoahmpIO%ust_urb2d, start=start, count=count), "put_var UST_URB2D")
+         call check_nc(nf90_put_var(ncid, frc_urb, NoahmpIO%frc_urb2d, start=start, count=count), "put_var FRC_URB2D")
+         call check_nc(nf90_put_var(ncid, utype_urb, NoahmpIO%utype_urb2d, start=start, count=count), "put_var UTYPE_URB2D")
+      end if
 
       if (NoahmpIO%blkid == (maxblocks-1)) then
          call check_nc(nf90_close(ncid), "close")
