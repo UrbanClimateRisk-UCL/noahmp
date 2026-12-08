@@ -162,12 +162,13 @@ program test_io_restart_urban
      ! restart (restart=.true.) across every cell in the tile.
      block
         integer :: ii, jj
-        real(kind=kind_noahmp), parameter :: qc_cold = real(0.01, kind_noahmp)
+        real(kind=kind_noahmp), parameter :: qc_cold = 0.01_kind_noahmp
         real(kind=kind_noahmp), parameter :: qc_rest = 0.0145_kind_noahmp
         logical :: ok_cold, ok_rest
 
         groption = 0
         call enable_urban(blk)
+        allocate(blk%its, blk%ite, blk%jts, blk%jte)
         blk%its = blk%XSTART; blk%ite = blk%XEND
         blk%jts = blk%YSTART; blk%jte = blk%YEND
         blk%ISURBAN_TABLE = 13

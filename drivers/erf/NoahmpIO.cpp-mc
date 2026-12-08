@@ -158,9 +158,12 @@ void NoahmpIO_type::VarInitDefault() {
 };
 
 
-void NoahmpIO_vector::resize_impl(size_t size, size_t level) {
-     // Run-time ABI precision cross-check (DOUBLE_PREC must match across compilers).
-     NoahmpIO_AssertAbi();
+void NoahmpIO_vector::resize(size_t size, size_t level,
+                             std::size_t caller_real_size,
+                             std::size_t caller_num_members,
+                             std::size_t caller_io_size) {
+     // Run-time ABI precision and layout cross-check (caller TU vs libnoahmp vs Fortran).
+     NoahmpIO_AssertAbi(caller_real_size, caller_num_members, caller_io_size);
      if (initialized_) {
          std::cerr << "NoahmpIO_vector::resize(size, level): the block array has "
                       "already been initialized and cannot be resized again; the "
