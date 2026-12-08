@@ -23,6 +23,8 @@ jobs:
         shell: bash -el {0}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up parallel NetCDF and compilers
         uses: mamba-org/setup-micromamba@v2
@@ -48,6 +50,7 @@ jobs:
           test -f "${CONDA_PREFIX}/include/netcdf_par.h"
           test -f "${CONDA_PREFIX}/include/netcdf.mod"
           test -f "${CONDA_PREFIX}/lib/libnetcdff.so"
+          test -n "${CC}" && test -n "${CXX}" && test -n "${FC}"
 
       - name: Configure drivers/erf (DOUBLE_PREC + SLUCM tests)
         run: |
@@ -56,6 +59,9 @@ jobs:
             -B build \
             -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER="${CC}" \
+            -DCMAKE_CXX_COMPILER="${CXX}" \
+            -DCMAKE_Fortran_COMPILER="${FC}" \
             -DCMAKE_Fortran_FLAGS="-DDOUBLE_PREC" \
             -DNOAHMP_PROMOTE_URBAN_REAL=ON \
             -DNOAHMP_ENABLE_TESTS=ON \
@@ -71,7 +77,5 @@ jobs:
         run: cmake --build build --parallel
 
       - name: Run CTest suite
-        env:
-          OMPI_MCA_rmaps_base_oversubscribe: "1"
         run: |
           ctest --test-dir build --output-on-failure --no-tests=error
