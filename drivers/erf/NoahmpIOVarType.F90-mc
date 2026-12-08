@@ -536,7 +536,7 @@ module NoahmpIOVarType
     integer                                                ::  output_timestep
     integer                                                ::  spinup_loops
 
-    integer                                                ::  sf_urban_physics
+    ! sf_urban_physics is coupled via @NoahmpMacro:Source in NoahmpIO.H-mc.
     integer                                                ::  use_wudapt_lcz
     real(kind=kind_noahmp)                                 ::  urban_z0c_scale  = 1.0_kind_noahmp
     real(kind=kind_noahmp)                                 ::  urban_z0hc_scale = 1.0_kind_noahmp

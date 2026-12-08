@@ -43,6 +43,7 @@ program test_io_restart_urban
   use NoahmpIOVarInitMod,    only : NoahmpIOVarInitDefault
   use NoahmpWriteRestartMod, only : NoahmpWriteRestart
   use NoahmpReadRestartMod,  only : NoahmpReadRestart
+  use NoahmpUrbanDriverMainMod, only : NoahmpUrbanInit
   use module_sf_urban,       only : groption
   use NoahmpTestIOSupport
 
@@ -153,6 +154,38 @@ program test_io_restart_urban
 
      call tio_mpi_finalize()
      call tio_finish("test_io_restart_urban (legacy)")
+
+  case ("qc_preserve")
+     ! Verify urban_var_init seeds QC_URB2D = 0.01 on cold start (restart=.false.)
+     ! and preserves restored QC_URB2D on restart (restart=.true.).
+     groption = 0
+     call enable_urban(blk)
+     blk%its = blk%XSTART; blk%ite = blk%XEND
+     blk%jts = blk%YSTART; blk%jte = blk%YEND
+     blk%ISURBAN_TABLE = 13
+     blk%USE_WUDAPT_LCZ = 0
+     blk%urban_z0c_scale  = 1.0_kind_noahmp
+     blk%urban_z0hc_scale = 1.0_kind_noahmp
+     blk%IVGTYP = 13
+     blk%TSK    = 300.0_kind_noahmp
+     blk%TSLB   = 295.0_kind_noahmp
+     blk%TMN    = 290.0_kind_noahmp
+     blk%SMOIS  = 0.25_kind_noahmp
+     blk%frc_urb2d = 0.6_kind_noahmp
+     blk%hgt_urb2d = 0.0_kind_noahmp
+
+     blk%restart_flag = .false.
+     blk%qc_urb2d = 0.0145_kind_noahmp
+     call NoahmpUrbanInit(blk)
+     call tio_expect_close(blk%qc_urb2d(0,0), 0.01_c_kind_noahmp, "cold start seeds QC_URB2D=0.01")
+
+     blk%restart_flag = .true.
+     blk%qc_urb2d = 0.0145_kind_noahmp
+     call NoahmpUrbanInit(blk)
+     call tio_expect_close(blk%qc_urb2d(0,0), 0.0145_c_kind_noahmp, "restart preserves QC_URB2D")
+
+     call tio_mpi_finalize()
+     call tio_finish("test_io_restart_urban (qc_preserve)")
 
   case default
      write(0,'(A)') "test_io_restart_urban: unknown selector '"//trim(which)//"'"

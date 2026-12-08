@@ -37,8 +37,8 @@ void NoahmpIO_fatal(const char* msg) {
 // host handler. Fortran prints its own diagnostic first, so no message is forwarded.
 extern "C" void NoahmpIO_fatal_c() { NoahmpIO_fatal(nullptr); }
 
-// Run-time ABI guard: verifies DOUBLE_PREC precision consistency across compilers.
-// Layout/order covered by codegen static_assert; see "ABI guards" in NoahmpIO.H.
+// Run-time ABI guard: verifies DOUBLE_PREC precision and member-count
+// consistency across the separately-compiled C++ and Fortran objects.
 void NoahmpIO_AssertAbi() {
     static const bool ok = []() -> bool {
         const std::size_t fortran_real_size = NoahmpRealSize_fi();
@@ -48,6 +48,17 @@ void NoahmpIO_AssertAbi() {
                       << sizeof(noahmp_real) << " bytes. DOUBLE_PREC must be "
                          "defined (or undefined) consistently for BOTH the "
                          "Fortran and C++ compiles of the Noah-MP ERF driver."
+                      << std::endl;
+            NoahmpIO_fatal(nullptr);
+        }
+        const std::size_t fortran_num_members = NoahmpIONumMembers_fi();
+        if (fortran_num_members != NOAHMP_IO_FI_NUM_MEMBERS) {
+            std::cerr << "NoahmpIO ABI member-count mismatch: Fortran "
+                         "NoahmpIO_type_fi has " << fortran_num_members
+                      << " pointer members but C++ expects "
+                      << NOAHMP_IO_FI_NUM_MEMBERS
+                      << ". Regenerate with tools/NoahmpMacro.py and rebuild "
+                         "both libnoahmp and the host executable."
                       << std::endl;
             NoahmpIO_fatal(nullptr);
         }

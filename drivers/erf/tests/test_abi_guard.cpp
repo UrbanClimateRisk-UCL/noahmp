@@ -23,13 +23,14 @@ int main() {
     CHECK_EQ(f_real, sizeof(noahmp_real));
 
     // The flat-pointer invariant that the header's static_assert encodes, mirrored
-    // at run time for good measure.
+    // at run time for good measure, plus Fortran-side member-count agreement.
     CHECK(std::is_standard_layout<NoahmpIO_type_fi>::value);
     CHECK_EQ(sizeof(NoahmpIO_type_fi),
              NOAHMP_IO_FI_NUM_MEMBERS * sizeof(void*));
     CHECK(NOAHMP_IO_FI_NUM_MEMBERS > 0);
+    CHECK_EQ(NoahmpIONumMembers_fi(), NOAHMP_IO_FI_NUM_MEMBERS);
 
-    // Runs the one-time precision guard; must return (not abort) when consistent.
+    // Runs the one-time precision + member-count guard; must return (not abort).
     NoahmpIO_AssertAbi();
 
     TEST_SUMMARY("test_abi_guard");

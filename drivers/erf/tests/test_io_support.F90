@@ -241,12 +241,12 @@ contains
     allocate(blk%LEVEL);     blk%LEVEL     = level
     allocate(blk%COMM);      blk%COMM      = comm
     allocate(blk%DTBL);      blk%DTBL      = 3600.0_c_kind_noahmp
+    allocate(blk%SF_URBAN_PHYSICS); blk%SF_URBAN_PHYSICS = 0
 
     ! Option branch scalars that gate allocations (stand-in for ReadNamelist).
     blk%IOPT_SOIL        = 1
     blk%IOPT_ALB         = 1
     blk%IOPT_WETLAND     = 0
-    blk%SF_URBAN_PHYSICS = 0
 
     ! Global grid geometry (normally from ReadLandHeader); a single block spans it.
     blk%xsglobal = nx

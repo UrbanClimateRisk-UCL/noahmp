@@ -29,6 +29,7 @@ int main() {
     CHECK_EQ(nio.nsoil, 4);          // NSOIL = 4 in the fixture
     CHECK_EQ(nio.nsnow, 4);          // NSNOW = 4
     CHECK_CLOSE(nio.ZLVL, 10.0, 1e-3);
+    CHECK_EQ(nio.SF_URBAN_PHYSICS, 0); // SF_URBAN_PHYSICS = 0 in the fixture
 
     // ---- table (NoahmpTable.TBL general parameters) --------------------
     nio.ReadTable();

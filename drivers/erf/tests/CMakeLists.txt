@@ -244,6 +244,7 @@ add_test(NAME io_restart_urban_roundtrip COMMAND test_io_restart_urban roundtrip
 add_test(NAME io_restart_urban_greenroof COMMAND test_io_restart_urban greenroof)
 add_test(NAME io_restart_urban_gate      COMMAND test_io_restart_urban gate)
 add_test(NAME io_restart_urban_legacy    COMMAND test_io_restart_urban legacy)
+add_test(NAME io_restart_urban_qc        COMMAND test_io_restart_urban qc_preserve)
 
 # Same full step driven through the PUBLIC C++ API in ERF's exact call order.
 # C++ main linking the library + Fortran I/O support lib.
@@ -280,7 +281,8 @@ set(NOAHMP_URBAN_INPUT_TESTS  urban_column_closure urban_column_mutation
                               urban_column_frc urban_column_momentum
                               urban_column_refheight urban_column_ah_isolation
                               urban_column_sfclayrev urban_column_zaguard
-                              urban_column_z0hcguard io_restart_step)
+                              urban_column_z0hcguard io_restart_step
+                              io_restart_urban_qc)
 get_property(_noahmp_tests DIRECTORY PROPERTY TESTS)
 foreach(t ${_noahmp_tests})
     set(_wd_args "")
