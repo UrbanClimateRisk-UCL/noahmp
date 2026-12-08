@@ -1,5 +1,6 @@
 module NoahmpDriverMainMod
 
+  use, intrinsic :: ieee_arithmetic, only : ieee_is_finite
   use Machine
   use NoahmpVarType
   use NoahmpIOVarType
@@ -43,6 +44,7 @@ contains
     integer                             :: K
     integer                             :: JMONTH, JDAY
     real(kind=kind_noahmp)              :: SOLAR_TIME
+    logical, allocatable                :: dz8w_fallback(:,:)
 
       ! ERF provides one atmospheric level; WRF physics expects two -- duplicate layer 1 into layer 2.
       NoahmpIO%P8W(:, 2, :) = NoahmpIO%P8W(:, 1, :)
@@ -54,7 +56,16 @@ contains
       NoahmpIO%SNOWBL  = 0.0
       NoahmpIO%RAINCV  = 0.0
       NoahmpIO%RAINSHV = 0.0
-      NoahmpIO%DZ8W = 2*NoahmpIO%ZLVL                  ! 2* to be consistent with WRF model level
+      ! Prefer host-staged per-column DZ8W(:,1,:) when finite and positive; fall
+      ! back to 2*ZLVL for standalone/offline callers that only set scalar ZLVL.
+      allocate(dz8w_fallback(lbound(NoahmpIO%DZ8W,1):ubound(NoahmpIO%DZ8W,1), &
+                             lbound(NoahmpIO%DZ8W,3):ubound(NoahmpIO%DZ8W,3)))
+      dz8w_fallback = (.not. ieee_is_finite(NoahmpIO%DZ8W(:, 1, :)) .or. &
+                       NoahmpIO%DZ8W(:, 1, :) <= 0.0_kind_noahmp)
+      where (dz8w_fallback)
+         NoahmpIO%DZ8W(:, 1, :) = 2.0_kind_noahmp * NoahmpIO%ZLVL
+      end where
+      NoahmpIO%DZ8W(:, 2, :) = NoahmpIO%DZ8W(:, 1, :)                  ! duplicate layer 1 into layer 2
 
       NoahmpIO%SWDDIR = NoahmpIO%SWDOWN*0.7                    ! following noahmplsm ATM 70% direct radiation
       NoahmpIO%SWDDIF = NoahmpIO%SWDOWN*0.3                    ! following noahmplsm ATM 30% diffuse radiation
@@ -227,6 +238,13 @@ contains
     if ( NoahmpIO%SF_URBAN_PHYSICS == 1 ) call NoahmpUrbanDriverMain(NoahmpIO)
 
     end if
+
+    ! Restore fallback-populated columns to undefined_real so callers that only
+    ! update scalar ZLVL across steps do not stay frozen at step 1's ZLVL.
+    where (dz8w_fallback)
+       NoahmpIO%DZ8W(:, 1, :) = undefined_real
+       NoahmpIO%DZ8W(:, 2, :) = undefined_real
+    end where
 
   end subroutine NoahmpDriverMain
 

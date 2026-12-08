@@ -151,20 +151,51 @@ int main() {
         for (int i = nio.TSK.begin[0]; i <= nio.TSK.end[0]; ++i)
             tsk0.push_back(nio.TSK(i, j));
 
-    // Advance two steps: itimestep==1 (initial-guess branch) then a normal step.
-    for (int it = 1; it <= 2; ++it) {
+    // Advance three steps:
+    //   it == 1: DZ8W left at undefined_real -> falls back to 2 * ZLVL (10 m).
+    //   it == 2: update scalar ZLVL = 15 m (DZ8W still unset) -> fallback tracks
+    //            the updated ZLVL rather than freezing at step 1's height.
+    //   it == 3: stage horizontally varying per-column DZ8W(i,1,j) -> preserved
+    //            per column in FORCZLSM(i,j) == 0.5 * DZ8W(i,1,j) and duplicated
+    //            to layer 2.
+    for (int it = 1; it <= 3; ++it) {
+        if (it == 2) {
+            nio.ZLVL = noahmp_real(15.0);
+        } else if (it == 3) {
+            for (int j = nio.ystart; j <= nio.yend; ++j) {
+                for (int i = nio.xstart; i <= nio.xend; ++i) {
+                    const noahmp_real z_col = noahmp_real(20.0 + 3.0 * i + 5.0 * j);
+                    nio.DZ8W(i, 1, j) = noahmp_real(2.0) * z_col;
+                }
+            }
+        }
         nio.itimestep = it;
         nio.DriverMain();
 
-        CHECK(finite_view2d(nio.TSK));    // no NaN/Inf in surface temperature
-        CHECK(finite_view2d(nio.HFX));    // no NaN/Inf in sensible heat flux
-        CHECK(finite_view3d(nio.TSLB));   // no NaN/Inf in soil temperature
+        CHECK(finite_view2d(nio.TSK));      // no NaN/Inf in surface temperature
+        CHECK(finite_view2d(nio.HFX));      // no NaN/Inf in sensible heat flux
+        CHECK(finite_view2d(nio.FORCZLSM)); // no NaN/Inf in forcing reference height
+        CHECK(finite_view3d(nio.TSLB));     // no NaN/Inf in soil temperature
         bool tsk_ok = true;
-        for (int j = nio.TSK.begin[1]; j <= nio.TSK.end[1]; ++j)
-            for (int i = nio.TSK.begin[0]; i <= nio.TSK.end[0]; ++i)
+        bool zlvl_ok = true;
+        bool dz8w_k2_ok = true;
+        for (int j = nio.TSK.begin[1]; j <= nio.TSK.end[1]; ++j) {
+            for (int i = nio.TSK.begin[0]; i <= nio.TSK.end[0]; ++i) {
                 if (!(nio.TSK(i, j) > noahmp_real(150.0) && nio.TSK(i, j) < noahmp_real(400.0)))
                     tsk_ok = false;
-        CHECK(tsk_ok);                    // TSK stays physically plausible [K]
+                const noahmp_real z_exp = (it < 3)
+                    ? nio.ZLVL
+                    : noahmp_real(20.0 + 3.0 * i + 5.0 * j);
+                if (!(std::isfinite(double(nio.FORCZLSM(i, j))) &&
+                      std::fabs(double(nio.FORCZLSM(i, j) - z_exp)) <= 1.0e-6))
+                    zlvl_ok = false;
+                if (it == 3 && !(nio.DZ8W(i, 2, j) == nio.DZ8W(i, 1, j)))
+                    dz8w_k2_ok = false;
+            }
+        }
+        CHECK(tsk_ok);                      // TSK stays physically plausible [K]
+        CHECK(zlvl_ok);                     // FORCZLSM matches fallback / per-column DZ8W
+        CHECK(dz8w_k2_ok);                  // host-staged DZ8W layer 1 duplicated to layer 2
         std::fprintf(stderr, "  DriverMain iteration %d completed\n", it);
     }
 
