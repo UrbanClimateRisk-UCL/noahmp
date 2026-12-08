@@ -31,7 +31,8 @@ program test_io_readland
   type(NoahmpIO_type), pointer :: blk
   integer :: comm
   integer :: nx, ny, nsoil
-  integer :: i, j, k
+  integer :: i, j, k, ncid_frc, vid_frc, did_we, did_sn, did_t
+  real(kind=c_kind_noahmp), allocatable :: frc_zero(:,:)
   logical :: synthetic
   character(len=1024) :: ext_path
   character(len=1024) :: path
@@ -99,6 +100,30 @@ program test_io_readland
            end do
         end do
      end do
+
+     ! ---- FRC_URB2D absent sentinel vs explicit 0.0 preservation ----
+     blk%SF_URBAN_PHYSICS = 1
+     call NoahmpReadLandMain(blk)
+     call tio_expect(all(blk%frc_urb2d == -1.0_c_kind_noahmp), &
+                     "absent FRC_URB2D sets -1.0 fallback sentinel")
+
+     allocate(frc_zero(nx, ny))
+     frc_zero = 0.0_c_kind_noahmp
+     frc_zero(1, 1) = 0.35_c_kind_noahmp
+     call ncchk(nf90_open(trim(path), NF90_WRITE, ncid_frc), "reopen synth wrfinput for FRC_URB2D")
+     call ncchk(nf90_redef(ncid_frc), "redef synth wrfinput")
+     call ncchk(nf90_inq_dimid(ncid_frc, "west_east",   did_we), "inq west_east")
+     call ncchk(nf90_inq_dimid(ncid_frc, "south_north", did_sn), "inq south_north")
+     call ncchk(nf90_inq_dimid(ncid_frc, "Time",        did_t),  "inq Time")
+     call ncchk(nf90_def_var(ncid_frc, "FRC_URB2D", NF90_FLOAT, (/did_we, did_sn, did_t/), vid_frc), &
+                "def_var FRC_URB2D")
+     call ncchk(nf90_enddef(ncid_frc), "enddef synth wrfinput")
+     call ncchk(nf90_put_var(ncid_frc, vid_frc, real(frc_zero)), "put_var FRC_URB2D")
+     call ncchk(nf90_close(ncid_frc), "close synth wrfinput")
+     call NoahmpReadLandMain(blk)
+     call tio_expect_close(blk%frc_urb2d(0,0), 0.35_c_kind_noahmp, "present FRC_URB2D=0.35 read")
+     call tio_expect_close(blk%frc_urb2d(1,0), 0.0_c_kind_noahmp,  "present FRC_URB2D=0.0 preserved")
+     deallocate(frc_zero)
   else
      ! ---- sanity for an unknown real file ----
      call tio_expect(all(abs(blk%xlat)  <= 90.0_c_kind_noahmp),  "xlat in [-90,90]")

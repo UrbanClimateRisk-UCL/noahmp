@@ -271,6 +271,11 @@ contains
          call get2d(ncid, "DRELR_URB2D",   NoahmpIO%drelr_urb2d,   start, count, .false., nmiss)
          call get2d(ncid, "DRELB_URB2D",   NoahmpIO%drelb_urb2d,   start, count, .false., nmiss)
          call get2d(ncid, "DRELG_URB2D",   NoahmpIO%drelg_urb2d,   start, count, .false., nmiss)
+         ! Previous-step friction velocity and sensible heat flux carried into
+         ! compute_sfclayrev_chs_chs2. Optional so older checkpoints still restart
+         ! cleanly (falling back to neutral initialisation on the first step).
+         call get2d(ncid, "UST_URB2D",     NoahmpIO%ust_urb2d,     start, count, .false., nmiss)
+         call get2d(ncid, "SH_URB2D",      NoahmpIO%sh_urb2d,      start, count, .false., nmiss)
 
          ! Green roof: only prognostic under GROPTION = 1 (module_sf_urban.F90:
          ! 1390-1395), and only written then.

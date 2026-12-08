@@ -144,16 +144,23 @@ add_test(NAME urban_column_closure   COMMAND test_urban_column closure)
 add_test(NAME urban_column_mutation  COMMAND test_urban_column mutation)
 add_test(NAME urban_column_frc       COMMAND test_urban_column frc)
 add_test(NAME urban_column_momentum  COMMAND test_urban_column momentum)
-add_test(NAME urban_column_refheight COMMAND test_urban_column refheight)
+add_test(NAME urban_column_refheight    COMMAND test_urban_column refheight)
+add_test(NAME urban_column_ah_isolation COMMAND test_urban_column ah_isolation)
+add_test(NAME urban_column_sfclayrev    COMMAND test_urban_column sfclayrev)
 # The ZA <= ZDC+Z0C+2 guard (module_sf_urban.F90:989) must terminate the run.
 # wrf_error_fatal uses `error stop`, so detect by OUTPUT rather than exit code,
 # as the other expected-abort cases here do -- stricter than WILL_FAIL, since it
 # also rejects a process that dies for some unrelated reason.
-add_test(NAME urban_column_zaguard   COMMAND test_urban_column zaguard)
+add_test(NAME urban_column_zaguard      COMMAND test_urban_column zaguard)
 set_tests_properties(urban_column_zaguard PROPERTIES
     ENVIRONMENT "GFORTRAN_UNBUFFERED_ALL=y"
     PASS_REGULAR_EXPRESSION "ZDC \\+ Z0C \\+ 2m is larger than the 1st WRF level"
     FAIL_REGULAR_EXPRESSION "expected ZA-guard abort did NOT occur")
+add_test(NAME urban_column_z0hcguard    COMMAND test_urban_column z0hcguard)
+set_tests_properties(urban_column_z0hcguard PROPERTIES
+    ENVIRONMENT "GFORTRAN_UNBUFFERED_ALL=y"
+    PASS_REGULAR_EXPRESSION "Invalid urban thermal roughness Z0HC"
+    FAIL_REGULAR_EXPRESSION "expected Z0HC-guard abort did NOT occur")
 
 # Tier 2 -- config smoke (shipped TBL + tiny namelist, no NetCDF).
 # CONFIG_INPUTS stages namelist.erf + NoahmpTable.TBL, read from CWD.
@@ -271,14 +278,17 @@ set_tests_properties(io_abort_direct PROPERTIES
 set(NOAHMP_CONFIG_INPUT_TESTS config_smoke io_driver io_driver_cpp io_restart_step)
 set(NOAHMP_URBAN_INPUT_TESTS  urban_column_closure urban_column_mutation
                               urban_column_frc urban_column_momentum
-                              urban_column_refheight urban_column_zaguard)
+                              urban_column_refheight urban_column_ah_isolation
+                              urban_column_sfclayrev urban_column_zaguard
+                              urban_column_z0hcguard io_restart_step)
 get_property(_noahmp_tests DIRECTORY PROPERTY TESTS)
 foreach(t ${_noahmp_tests})
+    set(_wd_args "")
     if(t IN_LIST NOAHMP_CONFIG_INPUT_TESTS)
-        noahmp_test_workdir(${t} CONFIG_INPUTS)
-    elseif(t IN_LIST NOAHMP_URBAN_INPUT_TESTS)
-        noahmp_test_workdir(${t} URBAN_INPUTS)
-    else()
-        noahmp_test_workdir(${t})
+        list(APPEND _wd_args CONFIG_INPUTS)
     endif()
+    if(t IN_LIST NOAHMP_URBAN_INPUT_TESTS)
+        list(APPEND _wd_args URBAN_INPUTS)
+    endif()
+    noahmp_test_workdir(${t} ${_wd_args})
 endforeach()

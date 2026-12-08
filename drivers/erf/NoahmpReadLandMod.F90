@@ -1,5 +1,6 @@
 module NoahmpReadLandMod
 
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use, intrinsic :: iso_c_binding, only: C_INT, C_PTR, C_CHAR
   use netcdf
   use Machine
@@ -209,6 +210,30 @@ subroutine NoahmpReadLandMain(NoahmpIO)
     ! Dominant top-layer soil-type category
     call get_soilcat_netcdf(ncid, xdum , units, xstart, xend, ystart, yend)
     NoahmpIO%isltyp = nint(xdum)
+
+    ! Urban fraction for SLUCM (WRF wrfinput FRC_URB2D). Read and validate in
+    ! [0, 1] when present; fall back to URBPARM.TBL FRC_URB via negative sentinel
+    ! only when the variable is absent.
+    if (NoahmpIO%SF_URBAN_PHYSICS == 1) then
+       ierr = nf90_inq_varid(ncid, "FRC_URB2D", varid)
+       if (ierr == NF90_NOERR) then
+          call get_2d_netcdf_c("FRC_URB2D", ncid, NoahmpIO%frc_urb2d, units, xstart, xend, ystart, yend, FATAL, ierr)
+          if (any(.not. ieee_is_finite(NoahmpIO%frc_urb2d)) .or. &
+              any(NoahmpIO%frc_urb2d < 0.0_kind_noahmp .or. NoahmpIO%frc_urb2d > 1.0_kind_noahmp)) then
+             if (NoahmpIO%rank == 0) then
+                write(*,'(" ***** READLAND_ERF error: FRC_URB2D contains values outside [0, 1] or non-finite.")')
+             endif
+             call NoahmpIO_abort()
+          endif
+       else if (ierr == NF90_ENOTVAR) then
+          NoahmpIO%frc_urb2d = -1.0_kind_noahmp
+          if (NoahmpIO%rank == 0) then
+             write(*,'("Noah-MP: FRC_URB2D not found in wrfinput; urban cells will fall back to URBPARM.TBL FRC_URB.")')
+          endif
+       else
+          call error_handler(ierr, "READLAND_ERF: Problem checking variable 'FRC_URB2D' in the wrfinput file.")
+       endif
+    endif
 
     where (NoahmpIO%SEAICE > 0.0) NoahmpIO%XICE = 1.0
  
