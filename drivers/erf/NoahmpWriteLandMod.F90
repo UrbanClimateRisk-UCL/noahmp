@@ -20,7 +20,7 @@ module NoahmpWriteLandMod
                              ecanxy, edirxy, etranxy, fsaxy, rs, z0, znt, &
                              ! urban tile diagnostics (SF_URBAN_PHYSICS > 0)
                              sh_urb, lh_urb, g_urb, rn_urb, ts_urb, &
-                             ust_urb, frc_urb, utype_urb
+                             ust_urb, frc_urb, utype_urb, th2_urb, q2_urb
 
 contains
 
@@ -130,6 +130,8 @@ contains
             call check_nc(nf90_def_var(ncid, "UST_URB2D", NF90_FLOAT, (/nx, ny/), ust_urb), "def_var UST_URB2D")
             call check_nc(nf90_def_var(ncid, "FRC_URB2D", NF90_FLOAT, (/nx, ny/), frc_urb), "def_var FRC_URB2D")
             call check_nc(nf90_def_var(ncid, "UTYPE_URB2D", NF90_INT, (/nx, ny/), utype_urb), "def_var UTYPE_URB2D")
+            call check_nc(nf90_def_var(ncid, "TH2_URB2D", NF90_FLOAT, (/nx, ny/), th2_urb), "def_var TH2_URB2D")
+            call check_nc(nf90_def_var(ncid, "Q2_URB2D",  NF90_FLOAT, (/nx, ny/), q2_urb),  "def_var Q2_URB2D")
          end if
 
          call check_nc(nf90_enddef(ncid), "enddef")
@@ -201,6 +203,8 @@ contains
          call check_nc(nf90_put_var(ncid, ust_urb, NoahmpIO%ust_urb2d, start=start, count=count), "put_var UST_URB2D")
          call check_nc(nf90_put_var(ncid, frc_urb, NoahmpIO%frc_urb2d, start=start, count=count), "put_var FRC_URB2D")
          call check_nc(nf90_put_var(ncid, utype_urb, NoahmpIO%utype_urb2d, start=start, count=count), "put_var UTYPE_URB2D")
+         call check_nc(nf90_put_var(ncid, th2_urb, NoahmpIO%th2_urb2d, start=start, count=count), "put_var TH2_URB2D")
+         call check_nc(nf90_put_var(ncid, q2_urb,  NoahmpIO%q2_urb2d,  start=start, count=count), "put_var Q2_URB2D")
       end if
 
       if (NoahmpIO%blkid == (maxblocks-1)) then

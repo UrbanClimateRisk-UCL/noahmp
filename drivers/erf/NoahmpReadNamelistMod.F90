@@ -51,6 +51,8 @@ contains
     integer                 :: num_urban_ngr    = 10  ! = ngr_u in bep_bem.F
     integer                 :: noahmp_output    = 0
     real(kind=kind_noahmp)  :: urban_atmosphere_thickness = 5.0
+    real(kind=kind_noahmp)  :: urban_z0c_scale  = 1.0_kind_noahmp
+    real(kind=kind_noahmp)  :: urban_z0hc_scale = 1.0_kind_noahmp
     real(kind=kind_noahmp)  :: soil_timestep    = 0.0   ! soil timestep (default=0: same as main noahmp timestep)
 
     character(len=256)      :: forcing_name_T  = "T2D"
@@ -157,6 +159,7 @@ contains
          irrigation_option, irrigation_method, dvic_infiltration_option,                  &
          tile_drainage_option,soil_data_option, pedotransfer_option, crop_option,         &
          sf_urban_physics,use_wudapt_lcz,num_urban_hi,urban_atmosphere_thickness,         &
+         urban_z0c_scale, urban_z0hc_scale,                                               &
          num_urban_ndm,num_urban_ng,num_urban_nwr ,num_urban_ngb ,                        &
          num_urban_nf ,num_urban_nz,num_urban_nbui,num_urban_ngr ,                        &
          split_output_count,                                                              & 
@@ -363,6 +366,11 @@ contains
         call NoahmpIO_abort()
     endif
 
+    if (urban_z0c_scale <= 0.0_kind_noahmp .or. urban_z0hc_scale <= 0.0_kind_noahmp) then
+       if (NoahmpIO%rank == 0) write(*,'(" ***** Namelist error: urban_z0c_scale and urban_z0hc_scale must be > 0.")')
+       call NoahmpIO_abort()
+    endif
+
     if (sf_urban_physics == 2 .or. sf_urban_physics == 3) then
        if ( urban_atmosphere_thickness <= 0.0) then
          if (NoahmpIO%rank == 0) write(*, *)
@@ -431,6 +439,8 @@ contains
     NoahmpIO%spinup_loops                      = spinup_loops
     NoahmpIO%sf_urban_physics                  = sf_urban_physics
     NoahmpIO%use_wudapt_lcz                    = use_wudapt_lcz
+    NoahmpIO%urban_z0c_scale                   = urban_z0c_scale
+    NoahmpIO%urban_z0hc_scale                  = urban_z0hc_scale
     NoahmpIO%num_urban_ndm                     = num_urban_ndm
     NoahmpIO%num_urban_ng                      = num_urban_ng
     NoahmpIO%num_urban_nwr                     = num_urban_nwr

@@ -138,7 +138,7 @@ module NoahmpIOVarType
     real(kind=kind_noahmp), allocatable, dimension(:,:)    ::  TD_SPAC             ! tile spacing
 
     ! INOUT (with generic LSM equivalent) (as defined in WRF)
-    real(kind=kind_noahmp), allocatable, dimension(:,:)    ::  QFX                 ! latent heat flux [kg s-1 m-2]
+    ! QFX is promoted into the coupled contract block in NoahmpIO.H-mc.
 
     ! INOUT (with no Noah LSM equivalent) (as defined in WRF)
     integer, allocatable, dimension(:,:)                   ::  ISNOWXY             ! actual no. of snow layers
@@ -369,8 +369,7 @@ module NoahmpIOVarType
     real(kind=kind_noahmp), allocatable, dimension(:,:)    ::  v10_urb2d
     real(kind=kind_noahmp), allocatable, dimension(:,:)    ::  GZ1OZ0_urb2d
     real(kind=kind_noahmp), allocatable, dimension(:,:)    ::  AKMS_URB2D
-    real(kind=kind_noahmp), allocatable, dimension(:,:)    ::  th2_urb2d
-    real(kind=kind_noahmp), allocatable, dimension(:,:)    ::  q2_urb2d
+    ! th2_urb2d, q2_urb2d, and frc_urb2d are promoted into the coupled contract block in NoahmpIO.H-mc.
     real(kind=kind_noahmp), allocatable, dimension(:,:)    ::  ust_urb2d
     real(kind=kind_noahmp), allocatable, dimension(:)      ::  dzr
     real(kind=kind_noahmp), allocatable, dimension(:)      ::  dzb
@@ -385,7 +384,6 @@ module NoahmpIOVarType
     real(kind=kind_noahmp), allocatable, dimension(:,:)    ::  flxhumr_urb2d
     real(kind=kind_noahmp), allocatable, dimension(:,:)    ::  flxhumb_urb2d
     real(kind=kind_noahmp), allocatable, dimension(:,:)    ::  flxhumg_urb2d
-    real(kind=kind_noahmp), allocatable, dimension(:,:)    ::  frc_urb2d
     integer, allocatable, dimension(:,:)                   ::  utype_urb2d
     real(kind=kind_noahmp), allocatable, dimension(:,:)    ::  chs
     real(kind=kind_noahmp), allocatable, dimension(:,:)    ::  chs2
@@ -540,6 +538,8 @@ module NoahmpIOVarType
 
     integer                                                ::  sf_urban_physics
     integer                                                ::  use_wudapt_lcz
+    real(kind=kind_noahmp)                                 ::  urban_z0c_scale  = 1.0_kind_noahmp
+    real(kind=kind_noahmp)                                 ::  urban_z0hc_scale = 1.0_kind_noahmp
     integer                                                ::  num_urban_ndm
     integer                                                ::  num_urban_ng
     integer                                                ::  num_urban_nwr

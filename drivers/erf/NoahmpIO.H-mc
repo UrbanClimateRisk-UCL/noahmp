@@ -237,6 +237,15 @@
     noahmp_real START_JULIAN = noahmp_real(-9999.0);   // day-of-year (+fraction) of the calendar origin
     noahmp_real JULIAN       = noahmp_real(-9999.0);   // day-of-year (+fraction) of the current model date
     noahmp_real DECLIN       = noahmp_real(-9999.0);   // solar declination [rad] (ERF_OrbCosZenith.H `delta`)
+
+    // Coupled moisture flux and urban 2 m tile diagnostics -- APPENDED (order is ABI order).
+    // QFX [kg m-2 s-1] lets ERF couple q_flux = QFX/rho directly instead of LH/L_v, avoiding
+    // the SLUCM (ELL = 2.442e6) vs ERF (L_v = 2.5e6) mismatch. th2_urb2d [K], q2_urb2d [kg/kg]
+    // and frc_urb2d [-] let ERF_NearSurfaceDiagnostics blend the urban tile into native 2 m output.
+    NoahmpArray2D<noahmp_real> QFX[xstart:xend, ystart:yend];          // upward moisture flux at surface [kg m-2 s-1]
+    NoahmpArray2D<noahmp_real> th2_urb2d[xstart:xend, ystart:yend];    // SLUCM 2 m air temperature [K]
+    NoahmpArray2D<noahmp_real> q2_urb2d[xstart:xend, ystart:yend];     // SLUCM 2 m specific humidity [kg kg-1]
+    NoahmpArray2D<noahmp_real> frc_urb2d[xstart:xend, ystart:yend];    // urban fraction [-]
 }
 
 extern "C" {

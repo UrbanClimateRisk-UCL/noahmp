@@ -59,6 +59,10 @@ use NoahmpUrbanShimMod, only : wrf_message, wrf_error_fatal, piconst
 
    INTEGER                         :: ICATE
 
+! ERF: optional canopy roughness scale multipliers (default 1.0 = unmodified URBPARM.TBL).
+   REAL                            :: URBAN_Z0C_SCALE  = 1.0
+   REAL                            :: URBAN_Z0HC_SCALE = 1.0
+
    REAL, ALLOCATABLE, DIMENSION(:) :: ZR_TBL
    REAL, ALLOCATABLE, DIMENSION(:) :: Z0C_TBL
    REAL, ALLOCATABLE, DIMENSION(:) :: Z0HC_TBL
@@ -985,6 +989,10 @@ use NoahmpUrbanShimMod, only : wrf_message, wrf_error_fatal, piconst
 
      HGT = lambda_f
    END IF
+
+! ERF: optional canopy roughness scaling (1.0 leaves URBPARM.TBL / NUDAPT unchanged).
+   IF (URBAN_Z0C_SCALE  /= 1.0) Z0C  = Z0C  * URBAN_Z0C_SCALE
+   IF (URBAN_Z0HC_SCALE /= 1.0) Z0HC = Z0HC * URBAN_Z0HC_SCALE
 
    IF( ZDC+Z0C+2. >= ZA) THEN
     FATAL_ERROR("ZDC + Z0C + 2m is larger than the 1st WRF level - Stop in subroutine urban - change ZDC and Z0C" ) 
@@ -2414,12 +2422,13 @@ ENDIF
    LNET =   (1-FGR) * R * RR + FGR *R* RGR + W * RB + (1 - FVG)*RW*RG + FVG*RW*RVG + RT * 2*PI*RTREE*(1-TAU)
 
  ELSE
+   FLXTH  = ( R*FLXTHR  + W*FLXTHB  + RW*FLXTHG )
+   FLXHUM = ( R*FLXHUMR + W*FLXHUMB + RW*FLXHUMG )
    IF (ahoption==1) THEN
-     FLXTH  = ( R*FLXTHR  + W*FLXTHB  + RW*FLXTHG ) + AH/RHOO/CPP					
-     FLXHUM = ( R*FLXHUMR + W*FLXHUMB + RW*FLXHUMG )+ ALH/RHOO/ELL
-   ELSE
-     FLXTH  = ( R*FLXTHR  + W*FLXTHB  + RW*FLXTHG )
-     FLXHUM = ( R*FLXHUMR + W*FLXHUMB + RW*FLXHUMG )
+     FLXTH  = FLXTH  + AH/RHOO/CPP
+   ENDIF
+   IF (alhoption==1) THEN
+     FLXHUM = FLXHUM + ALH/RHOO/ELL
    ENDIF
    IF (distributed_aerodynamics_option) THEN
      FLXUV = CDC * UA * UA

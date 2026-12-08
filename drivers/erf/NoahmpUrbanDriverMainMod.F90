@@ -49,13 +49,15 @@ module NoahmpUrbanDriverMainMod
   use NoahmpIOVarType
   use NoahmpFatalMod,     only : NoahmpIO_abort
   use CalMonDayMod,       only : cal_mon_day
-  use NoahmpUrbanShimMod, only : KARMAN, piconst
+  use NoahmpUrbanShimMod, only : KARMAN, CP, piconst
   use module_sf_urban,    only : urban, urban_param_init, urban_var_init,   &
                                  KIND_URBAN_REAL, ICATE,                    &
                                  TREEOPTION, groption,                      &
                                  distributed_aerodynamics_option,           &
                                  R_TBL, RW_TBL, SVF_TBL,                    &
-                                 EPSR_TBL, EPSB_TBL, EPSG_TBL
+                                 EPSR_TBL, EPSB_TBL, EPSG_TBL,              &
+                                 Z0C_TBL, ZDC_TBL,                          &
+                                 URBAN_Z0C_SCALE, URBAN_Z0HC_SCALE
 
   implicit none
 
@@ -75,6 +77,7 @@ module NoahmpUrbanDriverMainMod
   ! Floor on the exchange coefficients handed to urban(); WRF applies the same
   ! 1.0e-2 floor before the call (TS = TA + FLXTH/CHS divides by it).
   real(kind=kind_noahmp), parameter :: CHS_FLOOR = 1.0e-2_kind_noahmp
+  real(kind=kind_noahmp), parameter :: GRAV_URB  = 9.81_kind_noahmp
 
   ! urban_param_init OPENs URBPARM.TBL and fills module-level SAVEd *_TBL arrays
   ! in module_sf_urban, so it must run exactly once per process -- but InitMain()
@@ -146,6 +149,14 @@ contains
        write(*,*) 'FATAL: use_wudapt_lcz /= 0 requires URBPARM_LCZ.TBL, which ERF does not ship.'
        call NoahmpIO_abort()
     endif
+
+    if ( NoahmpIO%urban_z0c_scale <= 0.0_kind_noahmp .or. &
+         NoahmpIO%urban_z0hc_scale <= 0.0_kind_noahmp ) then
+       write(*,*) 'FATAL: urban_z0c_scale and urban_z0hc_scale must be > 0.'
+       call NoahmpIO_abort()
+    endif
+    URBAN_Z0C_SCALE  = NoahmpIO%urban_z0c_scale
+    URBAN_Z0HC_SCALE = NoahmpIO%urban_z0hc_scale
 
     ! ------------------------------------------------------------------
     ! Once per process: read URBPARM.TBL, then cache DZR/DZB/DZG.
@@ -285,6 +296,7 @@ contains
     real(kind=kind_noahmp), allocatable :: GRDFLX_RURAL(:,:), ALB_RURAL(:,:)
     real(kind=kind_noahmp), allocatable :: EMISS_RURAL(:,:), TSK_RURAL(:,:)
     real(kind=kind_noahmp), allocatable :: TAU_EW_RURAL(:,:), TAU_NS_RURAL(:,:)
+    real(kind=kind_noahmp), allocatable :: ZNT_RURAL(:,:)
 
     ! --- inputs to urban() --------------------------------------------------
     real(kind=kind_noahmp) :: TA_URB, QA_URB, UA_URB, U1_URB, V1_URB
@@ -324,6 +336,8 @@ contains
     real(kind=kind_noahmp) :: FRC, EMISS_URB, EMISS_BLEND
     real(kind=kind_noahmp) :: RL_UP_URB, RL_UP_RURAL, RL_UP_TOT
     real(kind=kind_noahmp) :: TAU_EW_URB, TAU_NS_URB, ALB_BLEND
+    real(kind=kind_noahmp) :: Z0_URB_EFF, ZDC_URB, Z_EFF_U, UST_PREV, SH_PREV
+    real(kind=kind_noahmp) :: Z0_RUR, CD_RUR, CD_URB, CD_EFF, ZNT_EFF
 
     if ( NoahmpIO%SF_URBAN_PHYSICS /= 1 ) return
 
@@ -361,6 +375,7 @@ contains
     allocate(ALB_RURAL   (ITS:ITE, JTS:JTE), EMISS_RURAL (ITS:ITE, JTS:JTE))
     allocate(TSK_RURAL   (ITS:ITE, JTS:JTE))
     allocate(TAU_EW_RURAL(ITS:ITE, JTS:JTE), TAU_NS_RURAL(ITS:ITE, JTS:JTE))
+    allocate(ZNT_RURAL   (ITS:ITE, JTS:JTE))
 
     allocate(TRL_URB(NSOIL), TBL_URB(NSOIL), TGL_URB(NSOIL))
     allocate(TGRL_URB(NSOIL), SMR_URB(NSOIL))
@@ -382,6 +397,7 @@ contains
           TSK_RURAL   (I,J) = NoahmpIO%TSK   (I,J)
           TAU_EW_RURAL(I,J) = NoahmpIO%TAU_EW(I,J)
           TAU_NS_RURAL(I,J) = NoahmpIO%TAU_NS(I,J)
+          ZNT_RURAL   (I,J) = NoahmpIO%ZNT   (I,J)
        enddo
     enddo
 
@@ -507,18 +523,35 @@ contains
         Z0_URB   = 0.0   ! distributed aerodynamics only
         VEGFRAC  = NoahmpIO%VEGFRA(I,J) / 100.0
 
-        ! Exchange coefficients. dev/plan-slucm-coupling.md Phase 0 item 1:
-        ! CHS is Noah-MP's ExchCoeffShSfc (same quantity, units and reference
-        ! height); CHS2/CQS2 are the 2 m coefficients, FVEG-weighted from the
-        ! vegetated and bare columns. urban() only uses them for the diagnostic
-        ! TS = TA + FLXTH/CHS and QS = QA + FLXHUM/CHS -- no prognostic state
-        ! depends on them, and the radiative TSK below does not use TS at all.
-        NoahmpIO%chs (I,J) = max(NoahmpIO%CHXY(I,J), CHS_FLOOR)
-        NoahmpIO%cqs2(I,J) = max(NoahmpIO%FVEGXY(I,J)  * NoahmpIO%CHV2XY(I,J) + &
-                                 (1.0 - NoahmpIO%FVEGXY(I,J)) * NoahmpIO%CHB2XY(I,J), CHS_FLOOR)
-        NoahmpIO%chs2(I,J) = NoahmpIO%cqs2(I,J)     ! WRF does exactly this
-        CHS_URB  = NoahmpIO%chs (I,J)
-        CHS2_URB = NoahmpIO%chs2(I,J)
+        ! Exchange coefficients. WRF's surface layer (SFCLAYREV, IZ0TLND=0) supplies
+        ! CHS and CQS2 (= CHS2) to urban() from the thermal roughness formulation
+        ! (ZL = 0.01 m, XKA = 2.4e-5 m2/s) with Jimenez (2012) stability corrections.
+        ! Using rural Noah-MP CHXY/CHV2XY/CHB2XY instead under-predicts CHS/CHS2 over
+        ! rough urban tiles and inflates TH2_URB2D sensitivity by ~2.5-3x.
+        if ( UTYPE_URB >= 1 .and. UTYPE_URB <= ICATE ) then
+           Z0_URB_EFF = max(Z0C_TBL(UTYPE_URB) * URBAN_Z0C_SCALE, 1.0e-3_kind_noahmp)
+           ZDC_URB    = ZDC_TBL(UTYPE_URB)
+        else
+           Z0_URB_EFF = max(ZNT_URB, 0.1_kind_noahmp)
+           ZDC_URB    = 0.0_kind_noahmp
+        endif
+        if ( NoahmpIO%ust_urb2d(I,J) > 0.0_kind_noahmp ) then
+           UST_PREV = NoahmpIO%ust_urb2d(I,J)
+           if ( abs(NoahmpIO%sh_urb2d(I,J)) < 1.0e5_kind_noahmp ) then
+              SH_PREV = NoahmpIO%sh_urb2d(I,J)
+           else
+              SH_PREV = 0.0_kind_noahmp
+           endif
+        else
+           Z_EFF_U  = max(ZA_URB - ZDC_URB, Z0_URB_EFF + 0.1_kind_noahmp)
+           UST_PREV = max(KARMAN * UA_URB / log(Z_EFF_U / Z0_URB_EFF), 0.1_kind_noahmp)
+           SH_PREV  = 0.0_kind_noahmp
+        endif
+        call compute_sfclayrev_chs_chs2(ZA_URB, TA_URB, RHOO_URB, UST_PREV, SH_PREV, &
+                                        CHS_URB, CHS2_URB)
+        NoahmpIO%chs (I,J) = CHS_URB
+        NoahmpIO%cqs2(I,J) = CHS2_URB
+        NoahmpIO%chs2(I,J) = CHS2_URB     ! WRF passes CQS2 into CHS2
 
         CMR_URB  = NoahmpIO%cmr_sfcdif (I,J)
         CHR_URB  = NoahmpIO%chr_sfcdif (I,J)
@@ -599,6 +632,25 @@ contains
         TAU_NS_URB = -RHOO_URB * UST_URB * UST_URB * (V1_URB / UA_URB)
         NoahmpIO%TAU_EW(I,J) = FRC * TAU_EW_URB + (1.0 - FRC) * TAU_EW_RURAL(I,J)
         NoahmpIO%TAU_NS(I,J) = FRC * TAU_NS_URB + (1.0 - FRC) * TAU_NS_RURAL(I,J)
+
+        !----------------------------------------------------------------
+        ! ERF fix 1b -- aerodynamic roughness length (Mason 1988 blending-height
+        ! area-weighted neutral drag coefficient at ZA_URB, accounting for ZDC).
+        ! urban() returns ZNT_URB = Z0C (already scaled by URBAN_Z0C_SCALE);
+        ! updating ZNT/Z0 exports the urban roughness change into ERF's z0 field
+        ! instead of leaving the rural natural-substitute value (0.14 m).
+        !----------------------------------------------------------------
+        if ( UTYPE_URB >= 1 .and. UTYPE_URB <= ICATE .and. &
+             FRC > 0.0_kind_noahmp .and. ZNT_URB > 0.0_kind_noahmp ) then
+           Z0_RUR  = min(max(ZNT_RURAL(I,J), 1.0e-4_kind_noahmp), 0.5_kind_noahmp * ZA_URB)
+           Z_EFF_U = max(ZA_URB - ZDC_TBL(UTYPE_URB), ZNT_URB + 0.1_kind_noahmp)
+           CD_RUR  = (KARMAN / log(ZA_URB / Z0_RUR))**2
+           CD_URB  = (KARMAN / log(Z_EFF_U / ZNT_URB))**2
+           CD_EFF  = FRC * CD_URB + (1.0_kind_noahmp - FRC) * CD_RUR
+           ZNT_EFF = min(ZA_URB * exp(-KARMAN / sqrt(CD_EFF)), 0.5_kind_noahmp * ZA_URB)
+           NoahmpIO%ZNT(I,J) = ZNT_EFF
+           NoahmpIO%Z0 (I,J) = ZNT_EFF
+        endif
 
         !----------------------------------------------------------------
         ! ERF fix 2 -- albedo. RRTMGP consumes the four banded albedos
@@ -724,9 +776,71 @@ contains
     !--------------------------------------
 
     deallocate(HFX_RURAL, QFX_RURAL, LH_RURAL, GRDFLX_RURAL)
-    deallocate(ALB_RURAL, EMISS_RURAL, TSK_RURAL, TAU_EW_RURAL, TAU_NS_RURAL)
+    deallocate(ALB_RURAL, EMISS_RURAL, TSK_RURAL, TAU_EW_RURAL, TAU_NS_RURAL, ZNT_RURAL)
     deallocate(TRL_URB, TBL_URB, TGL_URB, TGRL_URB, SMR_URB, TVGL_URB, SMG_URB)
 
   end subroutine NoahmpUrbanDriverMain
+
+!==============================================================================
+! WRF SFCLAYREV (IZ0TLND = 0, Jimenez et al. 2012) exchange coefficients CHS
+! and CHS2 (= CQS2) for SLUCM's diagnostic TS/TH2 calculation.
+!==============================================================================
+
+  pure subroutine compute_sfclayrev_chs_chs2(ZA, TA, RHOO, UST_IN, SH_IN, CHS_OUT, CHS2_OUT)
+
+    implicit none
+
+    real(kind=kind_noahmp), intent(in)  :: ZA, TA, RHOO, UST_IN, SH_IN
+    real(kind=kind_noahmp), intent(out) :: CHS_OUT, CHS2_OUT
+
+    real(kind=kind_noahmp), parameter :: ZL  = 0.01_kind_noahmp
+    real(kind=kind_noahmp), parameter :: XKA = 2.4e-5_kind_noahmp
+
+    real(kind=kind_noahmp) :: UST_EFF, WTH, ZOL, ZOL2
+    real(kind=kind_noahmp) :: PSIH, PSIH2, DENOMQ, DENOMQ2
+
+    UST_EFF = max(UST_IN, 1.0e-4_kind_noahmp)
+    WTH     = SH_IN / (RHOO * CP)
+    ZOL     = -KARMAN * GRAV_URB * ZA * WTH / (TA * UST_EFF**3)
+    ZOL     = min(max(ZOL, -10.0_kind_noahmp), 2.0_kind_noahmp)
+    ZOL2    = min(max(ZOL * (2.0_kind_noahmp / max(ZA, 2.0_kind_noahmp)), -10.0_kind_noahmp), 2.0_kind_noahmp)
+
+    PSIH  = sfclayrev_psih(ZOL)
+    PSIH2 = sfclayrev_psih(ZOL2)
+
+    DENOMQ  = max(log(KARMAN * UST_EFF * ZA / XKA + ZA / ZL) - PSIH, 0.1_kind_noahmp)
+    DENOMQ2 = max(log(KARMAN * UST_EFF * 2.0_kind_noahmp / XKA + 2.0_kind_noahmp / ZL) - PSIH2, 0.1_kind_noahmp)
+
+    CHS_OUT  = max(KARMAN * UST_EFF / DENOMQ,  CHS_FLOOR)
+    CHS2_OUT = max(KARMAN * UST_EFF / DENOMQ2, CHS_FLOOR)
+
+  end subroutine compute_sfclayrev_chs_chs2
+
+  pure function sfclayrev_psih(z) result(psih)
+
+    implicit none
+
+    real(kind=kind_noahmp), intent(in) :: z
+    real(kind=kind_noahmp)             :: psih
+
+    real(kind=kind_noahmp), parameter :: SQRT3 = 1.7320508075688772_kind_noahmp
+    real(kind=kind_noahmp)            :: y, yc, psi_k, psi_c, z2
+
+    if ( z < 0.0_kind_noahmp ) then
+       y     = (1.0_kind_noahmp - 16.0_kind_noahmp * z)**0.25_kind_noahmp
+       psi_k = 2.0_kind_noahmp * log(0.5_kind_noahmp * (1.0_kind_noahmp + y*y))
+       yc    = (1.0_kind_noahmp - 34.0_kind_noahmp * z)**(1.0_kind_noahmp / 3.0_kind_noahmp)
+       psi_c = 1.5_kind_noahmp * log((yc*yc + yc + 1.0_kind_noahmp) / 3.0_kind_noahmp) &
+             - SQRT3 * atan((2.0_kind_noahmp * yc + 1.0_kind_noahmp) / SQRT3)          &
+             + piconst / SQRT3
+       z2    = z * z
+       psih  = (psi_k + z2 * psi_c) / (1.0_kind_noahmp + z2)
+    else
+       psih  = -0.7_kind_noahmp * z                                                    &
+             - 0.75_kind_noahmp * (z - 14.28_kind_noahmp) * exp(-0.35_kind_noahmp * z) &
+             - 10.71_kind_noahmp
+    endif
+
+  end function sfclayrev_psih
 
 end module NoahmpUrbanDriverMainMod
