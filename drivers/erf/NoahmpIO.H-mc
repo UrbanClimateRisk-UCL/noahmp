@@ -247,6 +247,7 @@
     NoahmpArray2D<noahmp_real> q2_urb2d[xstart:xend, ystart:yend];     // SLUCM 2 m specific humidity [kg kg-1]
     NoahmpArray2D<noahmp_real> frc_urb2d[xstart:xend, ystart:yend];    // urban fraction [-]
     int SF_URBAN_PHYSICS = 0;                                          // urban physics option (0=bulk, 1=SLUCM)
+    NoahmpArray3D<noahmp_real> DZ8W[xstart:xend, kms:kme, ystart:yend]; // thickness of atmo layers [m]
 }
 
 extern "C" {

@@ -1,5 +1,6 @@
 module NoahmpDriverMainMod
 
+  use, intrinsic :: ieee_arithmetic, only : ieee_is_finite
   use Machine
   use NoahmpVarType
   use NoahmpIOVarType
@@ -54,7 +55,13 @@ contains
       NoahmpIO%SNOWBL  = 0.0
       NoahmpIO%RAINCV  = 0.0
       NoahmpIO%RAINSHV = 0.0
-      NoahmpIO%DZ8W = 2*NoahmpIO%ZLVL                  ! 2* to be consistent with WRF model level
+      ! Prefer host-staged per-column DZ8W(:,1,:) when finite and positive; fall
+      ! back to 2*ZLVL for standalone/offline callers that only set scalar ZLVL.
+      where (.not. ieee_is_finite(NoahmpIO%DZ8W(:, 1, :)) .or. &
+             NoahmpIO%DZ8W(:, 1, :) <= 0.0_kind_noahmp)
+         NoahmpIO%DZ8W(:, 1, :) = 2.0_kind_noahmp * NoahmpIO%ZLVL
+      end where
+      NoahmpIO%DZ8W(:, 2, :) = NoahmpIO%DZ8W(:, 1, :)                  ! duplicate layer 1 into layer 2
 
       NoahmpIO%SWDDIR = NoahmpIO%SWDOWN*0.7                    ! following noahmplsm ATM 70% direct radiation
       NoahmpIO%SWDDIF = NoahmpIO%SWDOWN*0.3                    ! following noahmplsm ATM 30% diffuse radiation
