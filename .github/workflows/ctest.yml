@@ -1,0 +1,77 @@
+name: Standalone ERF/SLUCM CTest
+
+on:
+  push:
+    branches: [slucm-tile]
+  pull_request:
+    branches: [slucm-tile]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ctest-double:
+    name: Linux GCC DOUBLE_PREC - Parallel NetCDF - CTest
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash -el {0}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up parallel NetCDF and compilers
+        uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: noahmp-ci
+          micromamba-version: latest
+          cache-downloads: true
+          create-args: >-
+            -c conda-forge
+            cmake
+            ninja
+            c-compiler
+            cxx-compiler
+            fortran-compiler
+            openmpi
+            hdf5=*=mpi_openmpi_*
+            libnetcdf=*=mpi_openmpi_*
+            netcdf-fortran=*=mpi_openmpi_*
+            python
+
+      - name: Verify parallel NetCDF headers and F90 module
+        run: |
+          test -f "${CONDA_PREFIX}/include/netcdf_par.h"
+          test -f "${CONDA_PREFIX}/include/netcdf.mod"
+          test -f "${CONDA_PREFIX}/lib/libnetcdff.so"
+
+      - name: Configure drivers/erf (DOUBLE_PREC + SLUCM tests)
+        run: |
+          cmake \
+            -S drivers/erf \
+            -B build \
+            -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_Fortran_FLAGS="-DDOUBLE_PREC" \
+            -DNOAHMP_PROMOTE_URBAN_REAL=ON \
+            -DNOAHMP_ENABLE_TESTS=ON \
+            -DNETCDF_DIR="${CONDA_PREFIX}" \
+            -DNETCDF_INCLUDES="${CONDA_PREFIX}/include" \
+            -DNETCDF_INCLUDES_F90="${CONDA_PREFIX}/include" \
+            -DNETCDF_LIBRARIES_F90="${CONDA_PREFIX}/lib/libnetcdff.so"
+
+      - name: Check @NoahmpMacro codegen sync
+        run: cmake --build build --target noahmp_codegen_check
+
+      - name: Build library and test suite
+        run: cmake --build build --parallel
+
+      - name: Run CTest suite
+        env:
+          OMPI_MCA_rmaps_base_oversubscribe: "1"
+        run: |
+          ctest --test-dir build --output-on-failure --no-tests=error
