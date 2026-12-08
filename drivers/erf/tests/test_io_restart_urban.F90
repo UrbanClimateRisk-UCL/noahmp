@@ -87,6 +87,8 @@ program test_io_restart_urban
      call expect_var(trim(dir), "TRL_URB3D",     .true.)
      call expect_var(trim(dir), "CHC_SFCDIF",    .true.)
      call expect_var(trim(dir), "DRELG_URB2D",   .true.)
+     call expect_var(trim(dir), "UST_URB2D",     .true.)
+     call expect_var(trim(dir), "SH_URB2D",      .true.)
      call expect_var(trim(dir), "CMCR_URB2D",    groption == 1)
      call expect_var(trim(dir), "SMR_URB3D",     groption == 1)
 
@@ -122,6 +124,8 @@ program test_io_restart_urban
      call expect_var(trim(dir), "CMR_SFCDIF",    .false.)
      call expect_var(trim(dir), "FLXHUMR_URB2D", .false.)
      call expect_var(trim(dir), "DRELR_URB2D",   .false.)
+     call expect_var(trim(dir), "UST_URB2D",     .false.)
+     call expect_var(trim(dir), "SH_URB2D",      .false.)
      call expect_var(trim(dir), "CMCR_URB2D",    .false.)
      ! ... and the Noah-MP set is of course still there.
      call expect_var(trim(dir), "TSLB",          .true.)
@@ -211,6 +215,8 @@ contains
     call op2d(b%drelr_urb2d,   221, mode, "drelr_urb2d")
     call op2d(b%drelb_urb2d,   222, mode, "drelb_urb2d")
     call op2d(b%drelg_urb2d,   223, mode, "drelg_urb2d")
+    call op2d(b%ust_urb2d,     228, mode, "ust_urb2d")
+    call op2d(b%sh_urb2d,      229, mode, "sh_urb2d")
 
     if (groption == 1) then
        call op2d(b%cmcr_urb2d, 224, mode, "cmcr_urb2d")

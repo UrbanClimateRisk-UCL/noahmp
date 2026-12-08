@@ -45,6 +45,7 @@ module NoahmpUrbanDriverMainMod
 !  are all off. Promote them to NoahmpIOVarType before enabling those options.
 !--------------------------------------------------------------------------
 
+  use ieee_arithmetic,    only : ieee_is_finite
   use Machine
   use NoahmpIOVarType
   use NoahmpFatalMod,     only : NoahmpIO_abort
@@ -62,7 +63,8 @@ module NoahmpUrbanDriverMainMod
   implicit none
 
   private
-  public :: NoahmpUrbanInit, NoahmpUrbanDriverMain
+  public :: NoahmpUrbanInit, NoahmpUrbanDriverMain, &
+            compute_sfclayrev_chs_chs2, sfclayrev_psih
 
   ! Compile-time assertion that module_sf_urban.F90 really was built with the
   ! default-real promotion flags the build systems apply to it (see the header
@@ -421,6 +423,10 @@ contains
            NoahmpIO%IVGTYP(I,J) == NoahmpIO%LCZ_10_TABLE  .or. &
            NoahmpIO%IVGTYP(I,J) == NoahmpIO%LCZ_11_TABLE ) then
 
+        ! Preserve an explicit zero urban fraction without calling urban() or
+        ! touching the rural tile outputs.
+        if ( NoahmpIO%frc_urb2d(I,J) <= 0.0_kind_noahmp ) cycle
+
         UTYPE_URB = NoahmpIO%utype_urb2d(I,J)          ! urban type (low/high density, industrial)
 
         TA_URB    = NoahmpIO%T_PHY(I,1,J)                                     ! [K]
@@ -525,9 +531,16 @@ contains
 
         ! Exchange coefficients. WRF's surface layer (SFCLAYREV, IZ0TLND=0) supplies
         ! CHS and CQS2 (= CHS2) to urban() from the thermal roughness formulation
-        ! (ZL = 0.01 m, XKA = 2.4e-5 m2/s) with Jimenez (2012) stability corrections.
-        ! Using rural Noah-MP CHXY/CHV2XY/CHB2XY instead under-predicts CHS/CHS2 over
-        ! rough urban tiles and inflates TH2_URB2D sensitivity by ~2.5-3x.
+        ! (ZL = 0.01 m, XKA = 2.4e-5 m2/s) with Jimenez et al. (2012) / Cheng &
+        ! Brutsaert (2005) stability corrections. Using rural Noah-MP
+        ! CHXY/CHV2XY/CHB2XY instead under-predicts CHS/CHS2 over rough urban tiles
+        ! and inflates TH2_URB2D sensitivity by ~2.5-3x.
+        !
+        ! Approximation: ERF does not run WRF's standalone SFCLAYREV before Noah-MP,
+        ! so ZOL is estimated from the previous urban step's friction velocity and
+        ! sensible heat flux (lagged, dry-buoyancy-only estimate). Both fields are
+        ! checkpointed in NoahmpWriteRestartMod/NoahmpReadRestartMod; on cold start
+        ! or legacy checkpoints without them, we fall back to neutral initialisation.
         if ( UTYPE_URB >= 1 .and. UTYPE_URB <= ICATE ) then
            Z0_URB_EFF = max(Z0C_TBL(UTYPE_URB) * URBAN_Z0C_SCALE, 1.0e-3_kind_noahmp)
            ZDC_URB    = ZDC_TBL(UTYPE_URB)
@@ -535,9 +548,13 @@ contains
            Z0_URB_EFF = max(ZNT_URB, 0.1_kind_noahmp)
            ZDC_URB    = 0.0_kind_noahmp
         endif
-        if ( NoahmpIO%ust_urb2d(I,J) > 0.0_kind_noahmp ) then
+        if ( ieee_is_finite(NoahmpIO%ust_urb2d(I,J)) .and. &
+             NoahmpIO%ust_urb2d(I,J) > 0.0_kind_noahmp .and. &
+             NoahmpIO%ust_urb2d(I,J) < 1.0e4_kind_noahmp ) then
            UST_PREV = NoahmpIO%ust_urb2d(I,J)
-           if ( abs(NoahmpIO%sh_urb2d(I,J)) < 1.0e5_kind_noahmp ) then
+           if ( ieee_is_finite(NoahmpIO%sh_urb2d(I,J)) .and. &
+                NoahmpIO%sh_urb2d(I,J) > -9990.0_kind_noahmp .and. &
+                abs(NoahmpIO%sh_urb2d(I,J)) < 1.0e5_kind_noahmp ) then
               SH_PREV = NoahmpIO%sh_urb2d(I,J)
            else
               SH_PREV = 0.0_kind_noahmp
@@ -782,8 +799,11 @@ contains
   end subroutine NoahmpUrbanDriverMain
 
 !==============================================================================
-! WRF SFCLAYREV (IZ0TLND = 0, Jimenez et al. 2012) exchange coefficients CHS
-! and CHS2 (= CQS2) for SLUCM's diagnostic TS/TH2 calculation.
+! WRF SFCLAYREV (IZ0TLND = 0, WRF v4.5.1/v4.5.2 module_sf_sfclayrev.F,
+! Jimenez et al. 2012) exchange coefficients CHS and CHS2 (= CQS2) for SLUCM's
+! diagnostic TS/TH2 calculation. Note that ZOL is supplied from lagged
+! sensible-heat-only urban state (UST_IN, SH_IN) rather than WRF's iterative
+! bulk-Richardson solver.
 !==============================================================================
 
   pure subroutine compute_sfclayrev_chs_chs2(ZA, TA, RHOO, UST_IN, SH_IN, CHS_OUT, CHS2_OUT)
@@ -796,26 +816,32 @@ contains
     real(kind=kind_noahmp), parameter :: ZL  = 0.01_kind_noahmp
     real(kind=kind_noahmp), parameter :: XKA = 2.4e-5_kind_noahmp
 
-    real(kind=kind_noahmp) :: UST_EFF, WTH, ZOL, ZOL2
-    real(kind=kind_noahmp) :: PSIH, PSIH2, DENOMQ, DENOMQ2
+    real(kind=kind_noahmp) :: UST_EFF, WTH, ZOL, ZOL2, ZOL_ZL
+    real(kind=kind_noahmp) :: PQ, PQ2, DENOMQ, DENOMQ2
 
     UST_EFF = max(UST_IN, 1.0e-4_kind_noahmp)
     WTH     = SH_IN / (RHOO * CP)
     ZOL     = -KARMAN * GRAV_URB * ZA * WTH / (TA * UST_EFF**3)
     ZOL     = min(max(ZOL, -10.0_kind_noahmp), 2.0_kind_noahmp)
     ZOL2    = min(max(ZOL * (2.0_kind_noahmp / max(ZA, 2.0_kind_noahmp)), -10.0_kind_noahmp), 2.0_kind_noahmp)
+    ZOL_ZL  = min(max(ZOL * (ZL / max(ZA, ZL)), -10.0_kind_noahmp), 2.0_kind_noahmp)
 
-    PSIH  = sfclayrev_psih(ZOL)
-    PSIH2 = sfclayrev_psih(ZOL2)
+    ! WRF module_sf_sfclayrev.F (IZ0TLND=0 over land, Carlson & Boland 1978 +
+    ! Jimenez et al. 2012): subtract the lower reference height ZL = 0.01 m.
+    PQ  = sfclayrev_psih(ZOL)  - sfclayrev_psih(ZOL_ZL)
+    PQ2 = sfclayrev_psih(ZOL2) - sfclayrev_psih(ZOL_ZL)
 
-    DENOMQ  = max(log(KARMAN * UST_EFF * ZA / XKA + ZA / ZL) - PSIH, 0.1_kind_noahmp)
-    DENOMQ2 = max(log(KARMAN * UST_EFF * 2.0_kind_noahmp / XKA + 2.0_kind_noahmp / ZL) - PSIH2, 0.1_kind_noahmp)
+    DENOMQ  = max(log(KARMAN * UST_EFF * ZA / XKA + ZA / ZL) - PQ, 0.1_kind_noahmp)
+    DENOMQ2 = max(log(KARMAN * UST_EFF * 2.0_kind_noahmp / XKA + 2.0_kind_noahmp / ZL) - PQ2, 0.1_kind_noahmp)
 
     CHS_OUT  = max(KARMAN * UST_EFF / DENOMQ,  CHS_FLOOR)
     CHS2_OUT = max(KARMAN * UST_EFF / DENOMQ2, CHS_FLOOR)
 
   end subroutine compute_sfclayrev_chs_chs2
 
+  ! Exact analytic psih_unstable_full / psih_stable_full from WRF v4.5.1/v4.5.2
+  ! phys/module_sf_sfclayrev.F (Cheng & Brutsaert 2005 for stable z > 0;
+  ! Jimenez et al. 2012 Paulson/convective blend for unstable z < 0).
   pure function sfclayrev_psih(z) result(psih)
 
     implicit none
@@ -827,18 +853,18 @@ contains
     real(kind=kind_noahmp)            :: y, yc, psi_k, psi_c, z2
 
     if ( z < 0.0_kind_noahmp ) then
-       y     = (1.0_kind_noahmp - 16.0_kind_noahmp * z)**0.25_kind_noahmp
-       psi_k = 2.0_kind_noahmp * log(0.5_kind_noahmp * (1.0_kind_noahmp + y*y))
-       yc    = (1.0_kind_noahmp - 34.0_kind_noahmp * z)**(1.0_kind_noahmp / 3.0_kind_noahmp)
+       y     = sqrt(1.0_kind_noahmp - 16.0_kind_noahmp * z)
+       psi_k = 2.0_kind_noahmp * log(0.5_kind_noahmp * (1.0_kind_noahmp + y))
+       yc    = (1.0_kind_noahmp - 34.0_kind_noahmp * z)**0.33_kind_noahmp
        psi_c = 1.5_kind_noahmp * log((yc*yc + yc + 1.0_kind_noahmp) / 3.0_kind_noahmp) &
              - SQRT3 * atan((2.0_kind_noahmp * yc + 1.0_kind_noahmp) / SQRT3)          &
              + piconst / SQRT3
        z2    = z * z
        psih  = (psi_k + z2 * psi_c) / (1.0_kind_noahmp + z2)
+    else if ( z > 0.0_kind_noahmp ) then
+       psih  = -5.3_kind_noahmp * log(z + (1.0_kind_noahmp + z**1.1_kind_noahmp)**(1.0_kind_noahmp / 1.1_kind_noahmp))
     else
-       psih  = -0.7_kind_noahmp * z                                                    &
-             - 0.75_kind_noahmp * (z - 14.28_kind_noahmp) * exp(-0.35_kind_noahmp * z) &
-             - 10.71_kind_noahmp
+       psih  = 0.0_kind_noahmp
     endif
 
   end function sfclayrev_psih

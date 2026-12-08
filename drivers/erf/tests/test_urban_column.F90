@@ -117,12 +117,15 @@
 program test_urban_column
 
   use Machine,         only : kind_noahmp
+  use NoahmpUrbanShimMod,       only : KARMAN, CP, piconst
+  use NoahmpUrbanDriverMainMod, only : compute_sfclayrev_chs_chs2, sfclayrev_psih
   use module_sf_urban, only : urban, urban_param_init,                       &
-                              ICATE, ZR_TBL, ZDC_TBL, Z0C_TBL,               &
+                              ICATE, ZR_TBL, ZDC_TBL, Z0C_TBL, Z0HC_TBL,     &
                               R_TBL, RW_TBL, SVF_TBL,                        &
                               EPSR_TBL, EPSB_TBL, EPSG_TBL,                  &
                               ahoption, alhoption, groption, TREEOPTION,     &
-                              IMP_SCHEME, distributed_aerodynamics_option
+                              IMP_SCHEME, distributed_aerodynamics_option,   &
+                              URBAN_Z0HC_SCALE
 
   implicit none
 
@@ -241,14 +244,22 @@ program test_urban_column
      call run_momentum()
   case ("refheight")
      call run_refheight_pass()
+  case ("ah_isolation")
+     call run_ah_isolation()
+  case ("sfclayrev")
+     call run_sfclayrev_check()
   case ("zaguard")
      call run_zaguard_abort()
+  case ("z0hcguard")
+     call run_z0hcguard_abort()
   case ("all")
      call run_closure(1) ; call run_closure(2) ; call run_closure(3)
      call run_mutation()
      call run_frc_sweep()
      call run_momentum()
      call run_refheight_pass()
+     call run_ah_isolation()
+     call run_sfclayrev_check()
   case default
      write(0,'(A,A)') "  FAIL: unknown selector ", trim(which)
      nfail = nfail + 1
@@ -764,6 +775,121 @@ contains
     flush(6)
     nfail = nfail + 1
   end subroutine run_zaguard_abort
+
+!===========================================================================
+! Single-call AHOPTION=1 / ALHOPTION=0 isolation with identical prescribed
+! forcing on a wet urban canyon (non-zero rain/retention depth).
+!===========================================================================
+  subroutine run_ah_isolation()
+    integer, parameter :: UTYPE = 2
+    type(urb_state)   :: st0, st1
+    type(urb_forcing) :: f
+    type(urb_out)     :: o0, o1
+    real(kind=kind_noahmp) :: dsh, dlh, dlhk
+    integer :: saved_ah, saved_alh
+
+    write(*,'(/,A)') "=== AHOPTION=1 / ALHOPTION=0 single-call isolation (wet canyon) ==="
+    saved_ah  = ahoption
+    saved_alh = alhoption
+
+    ! Wet canyon forcing at 05:00 local (inside rain window) so LH_URB > 0.
+    call cold_start(st0, UTYPE)
+    call make_forcing(18000.0_kind_noahmp, 30.0_kind_noahmp, f)
+    call step_urban(st0, f, o0, UTYPE) ! prime retention depth with rain
+    st1 = st0
+
+    ahoption  = 0 ; alhoption = 0
+    call step_urban(st0, f, o0, UTYPE)
+
+    ahoption  = 1 ; alhoption = 0
+    call step_urban(st1, f, o1, UTYPE)
+
+    ahoption  = saved_ah
+    alhoption = saved_alh
+
+    dsh  = o1%SH  - o0%SH
+    dlh  = o1%LH  - o0%LH
+    dlhk = o1%LHK - o0%LHK
+    write(*,'(A,F10.4,A,ES12.4,A,F10.4)') "    dSH = ", dsh, "  dLH = ", dlh, "  base LH = ", o0%LH
+    call expect_gt(o0%LH, 1.0_kind_noahmp, "base wet canyon has positive LH_URB", UTYPE)
+    call expect_gt(dsh,   1.0_kind_noahmp, "AHOPTION=1 adds positive sensible AH", UTYPE)
+    call expect_close(dlh,  0.0_kind_noahmp, 1.0e-12_kind_noahmp, "ALHOPTION=0 keeps LH_URB exact", UTYPE)
+    call expect_close(dlhk, 0.0_kind_noahmp, 1.0e-16_kind_noahmp, "ALHOPTION=0 keeps LH_KINEMATIC exact", UTYPE)
+  end subroutine run_ah_isolation
+
+!===========================================================================
+! WRF v4.5.1/v4.5.2 SFCLAYREV (IZ0TLND=0) CHS/CHS2 and psih verification
+! across stable, neutral, and unstable regimes.
+!===========================================================================
+  subroutine run_sfclayrev_check()
+    real(kind=kind_noahmp), parameter :: ZA = 30.0_kind_noahmp, TA = 300.0_kind_noahmp
+    real(kind=kind_noahmp), parameter :: RHOO = 1.15_kind_noahmp, UST = 0.5_kind_noahmp
+    real(kind=kind_noahmp), parameter :: ZL = 0.01_kind_noahmp, XKA = 2.4e-5_kind_noahmp
+    real(kind=kind_noahmp), parameter :: G = 9.81_kind_noahmp, SQRT3 = 1.7320508075688772_kind_noahmp
+    real(kind=kind_noahmp) :: chs_s, chs2_s, chs_n, chs2_n, chs_u, chs2_u
+    real(kind=kind_noahmp) :: z_s, z_u, psi_s_ref, psi_u_ref, y, yc, pk, pc
+    real(kind=kind_noahmp) :: zol, zol2, zol_zl, pq, pq2, chs_ref, chs2_ref
+
+    write(*,'(/,A)') "=== SFCLAYREV (IZ0TLND=0) stable / neutral / unstable reference check ==="
+    ! Direct psih checks against WRF module_sf_sfclayrev.F analytic functions.
+    z_s = 0.5_kind_noahmp
+    psi_s_ref = -5.3_kind_noahmp * log(z_s + (1.0_kind_noahmp + z_s**1.1_kind_noahmp)**(1.0_kind_noahmp/1.1_kind_noahmp))
+    call expect_close(sfclayrev_psih(z_s), psi_s_ref, 1.0e-12_kind_noahmp, "psih_stable_full(0.5)", 1)
+    call expect_close(sfclayrev_psih(0.0_kind_noahmp), 0.0_kind_noahmp, 1.0e-15_kind_noahmp, "psih(0.0)", 2)
+
+    z_u = -1.5_kind_noahmp
+    y  = sqrt(1.0_kind_noahmp - 16.0_kind_noahmp * z_u)
+    pk = 2.0_kind_noahmp * log(0.5_kind_noahmp * (1.0_kind_noahmp + y))
+    yc = (1.0_kind_noahmp - 34.0_kind_noahmp * z_u)**0.33_kind_noahmp
+    pc = 1.5_kind_noahmp * log((yc*yc + yc + 1.0_kind_noahmp)/3.0_kind_noahmp) &
+       - SQRT3 * atan((2.0_kind_noahmp*yc + 1.0_kind_noahmp)/SQRT3) + piconst/SQRT3
+    psi_u_ref = (pk + z_u*z_u*pc) / (1.0_kind_noahmp + z_u*z_u)
+    call expect_close(sfclayrev_psih(z_u), psi_u_ref, 1.0e-12_kind_noahmp, "psih_unstable_full(-1.5)", 3)
+
+    ! Stable, neutral, unstable exchange coefficients (including lower ZL subtraction).
+    call compute_sfclayrev_chs_chs2(ZA, TA, RHOO, UST, -50.0_kind_noahmp, chs_s, chs2_s)
+    call compute_sfclayrev_chs_chs2(ZA, TA, RHOO, UST,   0.0_kind_noahmp, chs_n, chs2_n)
+    call compute_sfclayrev_chs_chs2(ZA, TA, RHOO, UST, 200.0_kind_noahmp, chs_u, chs2_u)
+
+    zol    = -KARMAN * G * ZA * (-50.0_kind_noahmp / (RHOO * CP)) / (TA * UST**3)
+    zol2   = zol * (2.0_kind_noahmp / ZA)
+    zol_zl = zol * (ZL / ZA)
+    pq     = sfclayrev_psih(zol)  - sfclayrev_psih(zol_zl)
+    pq2    = sfclayrev_psih(zol2) - sfclayrev_psih(zol_zl)
+    chs_ref  = KARMAN * UST / (log(KARMAN * UST * ZA / XKA + ZA / ZL) - pq)
+    chs2_ref = KARMAN * UST / (log(KARMAN * UST * 2.0_kind_noahmp / XKA + 2.0_kind_noahmp / ZL) - pq2)
+
+    call expect_close(chs_s,  chs_ref,  1.0e-12_kind_noahmp, "stable CHS matches SFCLAYREV", 4)
+    call expect_close(chs2_s, chs2_ref, 1.0e-12_kind_noahmp, "stable CHS2 matches SFCLAYREV", 5)
+    call expect_lt(chs_s,  chs_n,  "stable CHS < neutral CHS", 6)
+    call expect_lt(chs_n,  chs_u,  "neutral CHS < unstable CHS", 7)
+    call expect_lt(chs2_s, chs2_n, "stable CHS2 < neutral CHS2", 8)
+    call expect_lt(chs2_n, chs2_u, "neutral CHS2 < unstable CHS2", 9)
+    write(*,'(A,3F10.5)') "    CHS  (stable/neutral/unstable): ", chs_s, chs_n, chs_u
+    write(*,'(A,3F10.5)') "    CHS2 (stable/neutral/unstable): ", chs2_s, chs2_n, chs2_u
+  end subroutine run_sfclayrev_check
+
+!===========================================================================
+! Scaled thermal-roughness guard, ABORT half. Must not return.
+!===========================================================================
+  subroutine run_z0hcguard_abort()
+    integer, parameter :: UTYPE = 2
+    type(urb_state)   :: st
+    type(urb_forcing) :: f
+    type(urb_out)     :: o
+
+    URBAN_Z0HC_SCALE = 2.5_kind_noahmp / max(Z0HC_TBL(UTYPE), 1.0e-6_kind_noahmp)
+    write(*,'(A,F10.4)') "  reached Z0HC guard call with URBAN_Z0HC_SCALE = ", URBAN_Z0HC_SCALE
+    flush(6)
+
+    call cold_start(st, UTYPE)
+    call make_forcing(60.0_kind_noahmp, 30.0_kind_noahmp, f)
+    call step_urban(st, f, o, UTYPE)
+
+    write(*,'(A)') "  expected Z0HC-guard abort did NOT occur"
+    flush(6)
+    nfail = nfail + 1
+  end subroutine run_z0hcguard_abort
 
 !===========================================================================
 ! Forcing: a 48 h diurnal cycle, local solar time, mid-latitude summer.

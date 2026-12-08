@@ -79,6 +79,7 @@ module NoahmpWriteRestartMod
                              id_cmc_sfcdif, id_chc_sfcdif, &
                              id_flxhumr_urb, id_flxhumb_urb, id_flxhumg_urb, &    ! surface hydrology memory
                              id_drelr_urb, id_drelb_urb, id_drelg_urb, &
+                             id_ust_urb, id_sh_urb, &                             ! lagged SFCLAYREV CHS/CHS2 inputs
                              id_cmcr_urb, id_tgr_urb, id_tgrl_urb, id_smr_urb     ! green roof (GROPTION == 1)
 
 contains
@@ -366,6 +367,10 @@ contains
             call check_nc(nf90_def_var(ncid, "DRELR_URB2D",   rtype, (/nx, ny/), id_drelr_urb),   "def_var DRELR_URB2D")
             call check_nc(nf90_def_var(ncid, "DRELB_URB2D",   rtype, (/nx, ny/), id_drelb_urb),   "def_var DRELB_URB2D")
             call check_nc(nf90_def_var(ncid, "DRELG_URB2D",   rtype, (/nx, ny/), id_drelg_urb),   "def_var DRELG_URB2D")
+            ! Previous-step friction velocity and sensible heat flux carried into
+            ! compute_sfclayrev_chs_chs2 for CHS/CHS2 and TS/TH2 diagnostics.
+            call check_nc(nf90_def_var(ncid, "UST_URB2D",     rtype, (/nx, ny/), id_ust_urb),     "def_var UST_URB2D")
+            call check_nc(nf90_def_var(ncid, "SH_URB2D",      rtype, (/nx, ny/), id_sh_urb),      "def_var SH_URB2D")
          end if
 
          ! --- urban green roof (GROPTION == 1 only) ------------------------
@@ -531,6 +536,8 @@ contains
          call check_nc(nf90_put_var(ncid, id_drelr_urb,   NoahmpIO%drelr_urb2d,   start=start, count=count), "put_var DRELR_URB2D")
          call check_nc(nf90_put_var(ncid, id_drelb_urb,   NoahmpIO%drelb_urb2d,   start=start, count=count), "put_var DRELB_URB2D")
          call check_nc(nf90_put_var(ncid, id_drelg_urb,   NoahmpIO%drelg_urb2d,   start=start, count=count), "put_var DRELG_URB2D")
+         call check_nc(nf90_put_var(ncid, id_ust_urb,     NoahmpIO%ust_urb2d,     start=start, count=count), "put_var UST_URB2D")
+         call check_nc(nf90_put_var(ncid, id_sh_urb,      NoahmpIO%sh_urb2d,      start=start, count=count), "put_var SH_URB2D")
       end if
 
       if (do_urban_gr) then

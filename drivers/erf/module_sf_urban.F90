@@ -997,6 +997,11 @@ use NoahmpUrbanShimMod, only : wrf_message, wrf_error_fatal, piconst
    IF( ZDC+Z0C+2. >= ZA) THEN
     FATAL_ERROR("ZDC + Z0C + 2m is larger than the 1st WRF level - Stop in subroutine urban - change ZDC and Z0C" ) 
    END IF
+! ERF: validate canopy thermal roughness against the 2 m diagnostic height and
+! first model level so log(2/Z0H) > 0 and log(Z/Z0H) > 0 in Q2 extrapolation.
+   IF (Z0HC <= 0.0 .OR. Z0HC >= 2.0 .OR. ZDC + Z0HC + 2.0 >= ZA) THEN
+    FATAL_ERROR("Invalid urban thermal roughness Z0HC relative to 2m/ZA - adjust URBAN_Z0HC_SCALE")
+   END IF
 
    IF(.NOT.LSOLAR) THEN
      SSGD = SRATIO*SSG
@@ -2598,7 +2603,12 @@ ENDIF
      Q2 = QS + (QA - QS) * (CHS_LOCAL / CHS2_LOCAL)
    ELSE
    TH2 = TS + (TA-TS) *(CHS/CHS2) 
-   Q2 = QS + (QA-QS)*(PSIT2/PSIT)    ! humidity at 2 m       [-]
+! ERF: guard against singular PSIT denominator in 2-m humidity extrapolation.
+   IF (ABS(PSIT) > 1.0E-6) THEN
+      Q2 = QS + (QA-QS)*(PSIT2/PSIT)    ! humidity at 2 m       [-]
+   ELSE
+      Q2 = QS
+   END IF
    END IF
 
 !   TS = (LW/SIG_SI/0.88)**0.25       ! Radiative temperature [K]
@@ -3853,14 +3863,19 @@ ENDIF
                      ENDDO
                   ENDIF
                ENDIF
-                IF (FRC_URB2D(I,J)>0.and.FRC_URB2D(I,J)<=1.) THEN
+                ! ERF: preserve explicit FRC_URB2D in [0, 1]; fall back to URBPARM.TBL
+                ! only when the input variable was absent (negative sentinel), and
+                ! reject malformed values (> 1 or NaN).
+                IF (FRC_URB2D(I,J)>=0. .and. FRC_URB2D(I,J)<=1.) THEN
                   CONTINUE
-                ELSE
-                  WRITE(mesg,*) 'WARNING, FRC_URB2D = 0 BUT IVGTYP IS URBAN'
+                ELSE IF (FRC_URB2D(I,J) < 0.) THEN
+                  WRITE(mesg,*) 'WARNING, FRC_URB2D ABSENT BUT IVGTYP IS URBAN'
                   WRITE_MESSAGE(mesg)
                   WRITE(mesg,*) 'WARNING, THE URBAN FRACTION WILL BE READ FROM URBPARM.TBL'
                   WRITE_MESSAGE(mesg)
                   FRC_URB2D(I,J) = FRC_URB_TBL(UTYPE_URB)
+                ELSE
+                  FATAL_ERROR("Invalid FRC_URB2D outside [0, 1] on an urban cell")
                 ENDIF
             ELSE
                 FRC_URB2D(I,J)=0.

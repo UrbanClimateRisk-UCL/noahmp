@@ -68,12 +68,13 @@ program test_io_restart_step
      integer                  :: ivgtyp              ! surface-type override (<0 none)
      integer                  :: iopt_dveg           ! dynamic-veg option override (<0 none)
      integer                  :: iopt_runsub         ! subsurface-runoff override (<0 none)
+     integer                  :: sf_urban            ! SLUCM override (<0 leave 0)
      character(len=8)         :: signature           ! array that MUST evolve in leg A
   end type scenario_t
 
   integer, parameter :: NX = 4, NY = 4, NSOIL = 4
-  character(len=16), parameter :: ALL_SCENARIOS(6) = &
-       [ character(len=16) :: "land", "rain", "snow", "carbon", "glacier", "groundwater" ]
+  character(len=16), parameter :: ALL_SCENARIOS(7) = &
+       [ character(len=16) :: "land", "rain", "snow", "carbon", "glacier", "groundwater", "urban" ]
 
   integer           :: comm, k, nscn
   character(len=32) :: which
@@ -117,7 +118,7 @@ contains
     character(len=64) :: path, dir
     ! cold-init snapshots of leg A's signature candidates (activity guard).
     real(kind=kind_noahmp), allocatable :: tslb0(:,:,:)
-    real(kind=kind_noahmp), allocatable :: smois0(:,:), snow0(:,:), lf0(:,:), zwt0(:,:)
+    real(kind=kind_noahmp), allocatable :: smois0(:,:), snow0(:,:), lf0(:,:), zwt0(:,:), tr_urb0(:,:)
 
     write(*,'(/,A,A)') "==== restart-step scenario: ", trim(s%name)//" ===="
 
@@ -141,6 +142,12 @@ contains
     snow0  = A%SNOW
     lf0    = A%LFMASSXY
     zwt0   = A%ZWTXY
+    if (s%sf_urban == 1) then
+       tr_urb0 = A%tr_urb2d
+    else
+       allocate(tr_urb0(NX, NY))
+       tr_urb0 = 0.0_kind_noahmp
+    end if
 
     ! leg A: continuous steps 1..N
     do it = 1, s%nsteps
@@ -160,7 +167,7 @@ contains
 
     ! activity guard: the subsystem must have actually fired in leg A, else a
     ! bit-exact "pass" below would be vacuous.
-    call require_active(s, A, tslb0, smois0, snow0, lf0, zwt0)
+    call require_active(s, A, tslb0, smois0, snow0, lf0, zwt0, tr_urb0)
 
     ! A(N) vs C(N): bit-exact or the restart set is incomplete.
     write(*,'(A)') "Comparing continuous vs restarted state at final step:"
@@ -227,6 +234,21 @@ contains
     call cmp2d(s, "STMASSXY", A%STMASSXY, C%STMASSXY)
     call cmp2d(s, "WOODXY",   A%WOODXY,   C%WOODXY)
     call cmp2d(s, "GDDXY",    A%GDDXY,    C%GDDXY)
+    if (s%sf_urban == 1) then
+       call cmp2d(s, "TR_URB2D",  A%tr_urb2d,  C%tr_urb2d)
+       call cmp2d(s, "TB_URB2D",  A%tb_urb2d,  C%tb_urb2d)
+       call cmp2d(s, "TG_URB2D",  A%tg_urb2d,  C%tg_urb2d)
+       call cmp2d(s, "TC_URB2D",  A%tc_urb2d,  C%tc_urb2d)
+       call cmp2d(s, "UST_URB2D", A%ust_urb2d, C%ust_urb2d)
+       call cmp2d(s, "SH_URB2D",  A%sh_urb2d,  C%sh_urb2d)
+       call cmp2d(s, "TH2_URB2D", A%th2_urb2d, C%th2_urb2d)
+       call cmp2d(s, "Q2_URB2D",  A%q2_urb2d,  C%q2_urb2d)
+       call cmp2d(s, "CHS",       A%chs,       C%chs)
+       call cmp2d(s, "CHS2",      A%chs2,      C%chs2)
+       call cmp3d(s, "TRL_URB3D", A%trl_urb3d, C%trl_urb3d)
+       call cmp3d(s, "TBL_URB3D", A%tbl_urb3d, C%tbl_urb3d)
+       call cmp3d(s, "TGL_URB3D", A%tgl_urb3d, C%tgl_urb3d)
+    end if
   end subroutine run_scenario
 
   ! ---- scenario table ---------------------------------------------------------
@@ -240,7 +262,7 @@ contains
     s%swdown = 400.0_c_kind_noahmp; s%glw = 340.0_c_kind_noahmp
     s%coszen = 0.6_c_kind_noahmp
     s%rainbl = 0.0_c_kind_noahmp; s%sr = 0.0_c_kind_noahmp
-    s%ivgtyp = -1; s%iopt_dveg = -1; s%iopt_runsub = -1
+    s%ivgtyp = -1; s%iopt_dveg = -1; s%iopt_runsub = -1; s%sf_urban = -1
     s%signature = "TSLB"
 
     select case (sel)
@@ -281,6 +303,14 @@ contains
        s%rainbl = 8.0_c_kind_noahmp; s%sr = 0.0_c_kind_noahmp
        s%iopt_runsub = 1                               ! TOPMODEL + groundwater (SIMGM)
        s%signature = "ZWT"
+    case ("urban")
+       s%nsteps = 4
+       s%tair = 296.0_c_kind_noahmp; s%qv = 0.008_c_kind_noahmp
+       s%swdown = 550.0_c_kind_noahmp; s%glw = 350.0_c_kind_noahmp
+       s%coszen = 0.7_c_kind_noahmp
+       s%ivgtyp = 13                                   ! MODIS urban
+       s%sf_urban = 1                                  ! SLUCM tile active
+       s%signature = "TR_URB"
     case default
        write(0,'(A)') "test_io_restart_step: unknown scenario '"//trim(sel)//"'"
        call exit(2)
@@ -288,11 +318,11 @@ contains
   end function configure
 
   ! ---- the subsystem must have actually evolved in leg A ----------------------
-  subroutine require_active(s, blk, tslb_i, smois_i, snow_i, lf_i, zwt_i)
+  subroutine require_active(s, blk, tslb_i, smois_i, snow_i, lf_i, zwt_i, tr_urb_i)
     type(scenario_t),       intent(in) :: s
     type(NoahmpIO_type),    intent(in) :: blk
     real(kind=kind_noahmp), intent(in) :: tslb_i(:,:,:), smois_i(:,:)
-    real(kind=kind_noahmp), intent(in) :: snow_i(:,:), lf_i(:,:), zwt_i(:,:)
+    real(kind=kind_noahmp), intent(in) :: snow_i(:,:), lf_i(:,:), zwt_i(:,:), tr_urb_i(:,:)
     logical :: moved
     select case (trim(s%signature))
     case ("TSLB");   moved = any(blk%TSLB       /= tslb_i)
@@ -300,6 +330,7 @@ contains
     case ("SNOW");   moved = any(blk%SNOW       /= snow_i)
     case ("LFMASS"); moved = any(blk%LFMASSXY   /= lf_i)
     case ("ZWT");    moved = any(blk%ZWTXY      /= zwt_i)
+    case ("TR_URB"); moved = any(blk%tr_urb2d   /= tr_urb_i)
     case default;    moved = .false.
     end select
     call tio_expect(moved, "scenario exercised subsystem (signature '"// &
@@ -347,7 +378,13 @@ contains
     allocate(blk%ITIMESTEP)
     call seti(blk%NTIME, 0)
     call setr(blk%DTBL, 3600.0_c_kind_noahmp)
-    call setr(blk%ZLVL, 10.0_c_kind_noahmp)
+    ! SLUCM requires ZA = 0.5*DZ8W > ZDC + Z0C + 2 (~7.8 m for default type 2).
+    ! Use 30 m (ZA = 15 m) for the urban scenario, keeping 10 m for all others.
+    if (s%sf_urban == 1) then
+       call setr(blk%ZLVL, 30.0_c_kind_noahmp)
+    else
+       call setr(blk%ZLVL, 10.0_c_kind_noahmp)
+    end if
 
     ! Coupled (C++-owned) pointer scalars: allocate them like the rest, or the
     ! assignment writes through an unassociated pointer. Left at the sentinel so
@@ -363,8 +400,9 @@ contains
 
     ! Physics-option overrides (safe post-namelist; carbon/aquifer arrays are
     ! always allocated so no re-allocation is needed).
-    if (s%iopt_dveg   >= 0) blk%IOPT_DVEG   = s%iopt_dveg
-    if (s%iopt_runsub >= 0) blk%IOPT_RUNSUB = s%iopt_runsub
+    if (s%iopt_dveg   >= 0) blk%IOPT_DVEG        = s%iopt_dveg
+    if (s%iopt_runsub >= 0) blk%IOPT_RUNSUB      = s%iopt_runsub
+    if (s%sf_urban    >= 0) blk%SF_URBAN_PHYSICS = s%sf_urban
 
     blk%erf_setup_file_lev = trim(fpath)
     blk%erf_setup_file_01  = trim(fpath)
@@ -407,6 +445,12 @@ contains
     blk%MP_SNOW        = 0.0_c_kind_noahmp
     blk%MP_GRAUP       = 0.0_c_kind_noahmp
     blk%MP_HAIL        = 0.0_c_kind_noahmp
+    if (s%sf_urban == 1) then
+       ! SLUCM requires a staged solar calendar (ERF_NOAHMP_Advance sets these).
+       blk%YR     = 2023
+       blk%JULIAN = 229.25_c_kind_noahmp + real(it_in - 1, c_kind_noahmp) * (blk%DTBL / 86400.0_c_kind_noahmp)
+       blk%DECLIN = 0.23_c_kind_noahmp
+    end if
     blk%ITIMESTEP      = it_in
     call NoahmpDriverMain(blk)
   end subroutine step
