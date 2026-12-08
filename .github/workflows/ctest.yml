@@ -36,9 +36,9 @@ jobs:
             -c conda-forge
             cmake
             ninja
-            c-compiler
-            cxx-compiler
-            fortran-compiler
+            gcc
+            gxx
+            gfortran
             openmpi
             hdf5=*=mpi_openmpi_*
             libnetcdf=*=mpi_openmpi_*
@@ -50,7 +50,10 @@ jobs:
           test -f "${CONDA_PREFIX}/include/netcdf_par.h"
           test -f "${CONDA_PREFIX}/include/netcdf.mod"
           test -f "${CONDA_PREFIX}/lib/libnetcdff.so"
-          test -n "${CC}" && test -n "${CXX}" && test -n "${FC}"
+          test -x "${CONDA_PREFIX}/bin/gcc"
+          test -x "${CONDA_PREFIX}/bin/g++"
+          test -x "${CONDA_PREFIX}/bin/gfortran"
+          "${CONDA_PREFIX}/bin/gfortran" --version
 
       - name: Configure drivers/erf (DOUBLE_PREC + SLUCM tests)
         run: |
@@ -59,9 +62,9 @@ jobs:
             -B build \
             -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_C_COMPILER="${CC}" \
-            -DCMAKE_CXX_COMPILER="${CXX}" \
-            -DCMAKE_Fortran_COMPILER="${FC}" \
+            -DCMAKE_C_COMPILER="${CONDA_PREFIX}/bin/gcc" \
+            -DCMAKE_CXX_COMPILER="${CONDA_PREFIX}/bin/g++" \
+            -DCMAKE_Fortran_COMPILER="${CONDA_PREFIX}/bin/gfortran" \
             -DCMAKE_Fortran_FLAGS="-DDOUBLE_PREC" \
             -DNOAHMP_PROMOTE_URBAN_REAL=ON \
             -DNOAHMP_ENABLE_TESTS=ON \
