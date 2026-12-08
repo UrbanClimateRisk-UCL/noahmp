@@ -37,6 +37,7 @@
 ! ===========================================================================
 program test_io_restart_urban
 
+  use, intrinsic :: ieee_arithmetic, only : ieee_is_finite, ieee_value, ieee_quiet_nan
   use netcdf
   use Machine,               only : kind_noahmp
   use NoahmpIOVarType,       only : NoahmpIO_type
@@ -156,33 +157,55 @@ program test_io_restart_urban
      call tio_finish("test_io_restart_urban (legacy)")
 
   case ("qc_preserve")
-     ! Verify urban_var_init seeds QC_URB2D = 0.01 on cold start (restart=.false.)
-     ! and preserves restored QC_URB2D on restart (restart=.true.).
-     groption = 0
-     call enable_urban(blk)
-     blk%its = blk%XSTART; blk%ite = blk%XEND
-     blk%jts = blk%YSTART; blk%jte = blk%YEND
-     blk%ISURBAN_TABLE = 13
-     blk%USE_WUDAPT_LCZ = 0
-     blk%urban_z0c_scale  = 1.0_kind_noahmp
-     blk%urban_z0hc_scale = 1.0_kind_noahmp
-     blk%IVGTYP = 13
-     blk%TSK    = 300.0_kind_noahmp
-     blk%TSLB   = 295.0_kind_noahmp
-     blk%TMN    = 290.0_kind_noahmp
-     blk%SMOIS  = 0.25_kind_noahmp
-     blk%frc_urb2d = 0.6_kind_noahmp
-     blk%hgt_urb2d = 0.0_kind_noahmp
+     ! Verify urban_var_init seeds QC_URB2D = 0.01 on cold start (restart=.false.,
+     ! including overwriting NaN) and preserves restored QC_URB2D bit-exactly on
+     ! restart (restart=.true.) across every cell in the tile.
+     block
+        integer :: ii, jj
+        real(kind=kind_noahmp), parameter :: qc_cold = real(0.01, kind_noahmp)
+        real(kind=kind_noahmp), parameter :: qc_rest = 0.0145_kind_noahmp
+        logical :: ok_cold, ok_rest
 
-     blk%restart_flag = .false.
-     blk%qc_urb2d = 0.0145_kind_noahmp
-     call NoahmpUrbanInit(blk)
-     call tio_expect_close(blk%qc_urb2d(0,0), 0.01_c_kind_noahmp, "cold start seeds QC_URB2D=0.01")
+        groption = 0
+        call enable_urban(blk)
+        blk%its = blk%XSTART; blk%ite = blk%XEND
+        blk%jts = blk%YSTART; blk%jte = blk%YEND
+        blk%ISURBAN_TABLE = 13
+        blk%USE_WUDAPT_LCZ = 0
+        blk%urban_z0c_scale  = 1.0_kind_noahmp
+        blk%urban_z0hc_scale = 1.0_kind_noahmp
+        blk%IVGTYP = 13
+        blk%TSK    = 300.0_kind_noahmp
+        blk%TSLB   = 295.0_kind_noahmp
+        blk%TMN    = 290.0_kind_noahmp
+        blk%SMOIS  = 0.25_kind_noahmp
+        blk%frc_urb2d = 0.6_kind_noahmp
+        blk%hgt_urb2d = 0.0_kind_noahmp
 
-     blk%restart_flag = .true.
-     blk%qc_urb2d = 0.0145_kind_noahmp
-     call NoahmpUrbanInit(blk)
-     call tio_expect_close(blk%qc_urb2d(0,0), 0.0145_c_kind_noahmp, "restart preserves QC_URB2D")
+        blk%restart_flag = .false.
+        blk%qc_urb2d = ieee_value(0.0_kind_noahmp, ieee_quiet_nan)
+        call NoahmpUrbanInit(blk)
+        ok_cold = .true.
+        do jj = blk%YSTART, blk%YEND
+           do ii = blk%XSTART, blk%XEND
+              if (.not. ieee_is_finite(blk%qc_urb2d(ii, jj)) .or. &
+                  blk%qc_urb2d(ii, jj) /= qc_cold) ok_cold = .false.
+           end do
+        end do
+        call tio_expect(ok_cold, "cold start seeds finite QC_URB2D=0.01 over all cells")
+
+        blk%restart_flag = .true.
+        blk%qc_urb2d = qc_rest
+        call NoahmpUrbanInit(blk)
+        ok_rest = .true.
+        do jj = blk%YSTART, blk%YEND
+           do ii = blk%XSTART, blk%XEND
+              if (.not. ieee_is_finite(blk%qc_urb2d(ii, jj)) .or. &
+                  blk%qc_urb2d(ii, jj) /= qc_rest) ok_rest = .false.
+           end do
+        end do
+        call tio_expect(ok_rest, "restart preserves finite QC_URB2D bit-exactly over all cells")
+     end block
 
      call tio_mpi_finalize()
      call tio_finish("test_io_restart_urban (qc_preserve)")

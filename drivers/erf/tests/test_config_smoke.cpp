@@ -13,6 +13,13 @@
 // CMake stages namelist.erf and NoahmpTable.TBL into the working directory.
 // ---------------------------------------------------------------------------
 #include <NoahmpIO.H>
+#include <cerrno>
+#include <climits>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <sys/stat.h>
+#include <unistd.h>
 #include "test_util.H"
 
 extern "C" noahmp_real noahmp_test_read_table(int level, int blkid, int which);
@@ -30,6 +37,38 @@ int main() {
     CHECK_EQ(nio.nsnow, 4);          // NSNOW = 4
     CHECK_CLOSE(nio.ZLVL, 10.0, 1e-3);
     CHECK_EQ(nio.SF_URBAN_PHYSICS, 0); // SF_URBAN_PHYSICS = 0 in the fixture
+
+    // Verify non-default SF_URBAN_PHYSICS = 1 propagates from Fortran namelist
+    // into the C++ member (not merely matching the C++ default 0).
+    {
+        std::ifstream src("namelist.erf");
+        CHECK(src.good());
+        std::ostringstream buf;
+        buf << src.rdbuf();
+        std::string nml = buf.str();
+        const std::string needle = "SF_URBAN_PHYSICS = 0";
+        const std::size_t pos = nml.find(needle);
+        CHECK(pos != std::string::npos);
+        if (pos != std::string::npos) {
+            nml.replace(pos, needle.size(), "SF_URBAN_PHYSICS = 1");
+            char orig_cwd[PATH_MAX];
+            CHECK(getcwd(orig_cwd, sizeof(orig_cwd)) != nullptr);
+            const int mk_rc = mkdir("urban_nml_test", 0755);
+            CHECK(mk_rc == 0 || errno == EEXIST);
+            {
+                std::ofstream dst("urban_nml_test/namelist.erf");
+                CHECK(dst.good());
+                dst << nml;
+            }
+            CHECK_EQ(chdir("urban_nml_test"), 0);
+            nio.ReadNamelist();
+            CHECK_EQ(nio.SF_URBAN_PHYSICS, 1);
+            CHECK_EQ(chdir(orig_cwd), 0);
+            // Restore baseline namelist state before reading the table.
+            nio.ReadNamelist();
+            CHECK_EQ(nio.SF_URBAN_PHYSICS, 0);
+        }
+    }
 
     // ---- table (NoahmpTable.TBL general parameters) --------------------
     nio.ReadTable();
