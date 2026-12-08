@@ -395,6 +395,7 @@ contains
     call seti(blk%YR,           undefined_int)
     call setr(blk%JULIAN,       undefined_real)
     call setr(blk%DECLIN,       undefined_real)
+    call seti(blk%SF_URBAN_PHYSICS, 0)
 
     call NoahmpReadNamelist(blk)
 

@@ -81,5 +81,28 @@ int main() {
     CHECK(WIFEXITED(st_size));
     CHECK_EQ(WEXITSTATUS(st_size), 77);
 
+    // Same layout mismatch enforced through NoahmpIO_type construction and
+    // NoahmpIO_vector::resize before initializing/allocating storage.
+    int st_ctor = run_in_child([]{
+        NoahmpIO_set_fatal_handler(handler_exit77);
+        NoahmpIO_type bad(sizeof(noahmp_real),
+                          NOAHMP_IO_FI_NUM_MEMBERS,
+                          sizeof(NoahmpIO_type) - sizeof(int));
+        (void)bad;
+    });
+    CHECK(WIFEXITED(st_ctor));
+    CHECK_EQ(WEXITSTATUS(st_ctor), 77);
+
+    int st_vec = run_in_child([]{
+        NoahmpIO_set_fatal_handler(handler_exit77);
+        NoahmpIO_vector vec;
+        vec.resize(1, 0,
+                   sizeof(noahmp_real),
+                   NOAHMP_IO_FI_NUM_MEMBERS - 1,
+                   sizeof(NoahmpIO_type));
+    });
+    CHECK(WIFEXITED(st_vec));
+    CHECK_EQ(WEXITSTATUS(st_vec), 77);
+
     TEST_SUMMARY("test_abi_guard");
 }

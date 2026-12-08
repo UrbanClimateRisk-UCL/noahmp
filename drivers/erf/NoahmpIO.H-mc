@@ -298,21 +298,44 @@ void NoahmpIO_AssertAbi(std::size_t caller_real_size,
                         std::size_t caller_num_members,
                         std::size_t caller_io_size);
 
-class NoahmpIO_type {
+// Empty base class whose constructor validates the caller's ABI sizes BEFORE
+// any data member of NoahmpIO_type is initialized or written.
+struct NoahmpIO_AbiCheckBase {
+    NoahmpIO_AbiCheckBase() = default;
+    explicit NoahmpIO_AbiCheckBase(std::size_t caller_real_size,
+                                   std::size_t caller_num_members,
+                                   std::size_t caller_io_size) {
+        NoahmpIO_AssertAbi(caller_real_size, caller_num_members, caller_io_size);
+    }
+};
+
+class NoahmpIO_type : private NoahmpIO_AbiCheckBase {
+
+    struct AbiCheckedTag {};
+
+    // Out-of-line constructor (defined in NoahmpIO.cpp): validates caller ABI
+    // sizes via NoahmpIO_AbiCheckBase before initializing any member or fptr.
+    NoahmpIO_type(AbiCheckedTag,
+                  std::size_t caller_real_size,
+                  std::size_t caller_num_members,
+                  std::size_t caller_io_size);
 
     public:
         // The owner class's real fields, projected from the contract block above.
         @NoahmpMacro:CppStorageFields(m_noahmpio);
 
+        // All three ABI sizes are call-site default arguments evaluated in the
+        // caller's translation unit (Self defers sizeof(NoahmpIO_type) until the
+        // class is complete) and forwarded untouched to the out-of-line ctor,
+        // avoiding both COMDAT merging at -O0 and writes before ABI validation.
+        template <typename Self = NoahmpIO_type>
         explicit NoahmpIO_type(std::size_t caller_real_size   = sizeof(noahmp_real),
-                               std::size_t caller_num_members = NOAHMP_IO_FI_NUM_MEMBERS):
-          fptr(
-            @NoahmpMacro:CppBindAddrs(m_noahmpio);
-          ) {
-            NoahmpIO_AssertAbi(caller_real_size,
-                               caller_num_members,
-                               sizeof(NoahmpIO_type));
-          }
+                               std::size_t caller_num_members = NOAHMP_IO_FI_NUM_MEMBERS,
+                               std::size_t caller_io_size     = sizeof(Self))
+          : NoahmpIO_type(AbiCheckedTag{},
+                          caller_real_size,
+                          caller_num_members,
+                          caller_io_size) {}
 
         // fptr is self-referential: copy/move without re-pointing would dangle.
         // Copy is deleted; move is kept (vector::resize) and re-points fptr below.

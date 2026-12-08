@@ -96,6 +96,15 @@ void NoahmpIO_AssertAbi(std::size_t caller_real_size,
     }
 }
 
+NoahmpIO_type::NoahmpIO_type(AbiCheckedTag,
+                             std::size_t caller_real_size,
+                             std::size_t caller_num_members,
+                             std::size_t caller_io_size):
+  NoahmpIO_AbiCheckBase(caller_real_size, caller_num_members, caller_io_size),
+  fptr(
+    @NoahmpMacro:CppBindAddrs(m_noahmpio);
+  ) {}
+
 void NoahmpIO_type::ScalarInitDefault() {
      NoahmpIOScalarInitDefault_fi(&fptr);
 };
