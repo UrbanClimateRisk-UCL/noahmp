@@ -65,6 +65,7 @@ jobs:
             -DCMAKE_C_COMPILER="${CONDA_PREFIX}/bin/gcc" \
             -DCMAKE_CXX_COMPILER="${CONDA_PREFIX}/bin/g++" \
             -DCMAKE_Fortran_COMPILER="${CONDA_PREFIX}/bin/gfortran" \
+            -DCMAKE_CXX_FLAGS="-DDOUBLE_PREC" \
             -DCMAKE_Fortran_FLAGS="-DDOUBLE_PREC" \
             -DNOAHMP_PROMOTE_URBAN_REAL=ON \
             -DNOAHMP_ENABLE_TESTS=ON \
