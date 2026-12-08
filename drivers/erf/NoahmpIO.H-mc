@@ -246,6 +246,7 @@
     NoahmpArray2D<noahmp_real> th2_urb2d[xstart:xend, ystart:yend];    // SLUCM 2 m air temperature [K]
     NoahmpArray2D<noahmp_real> q2_urb2d[xstart:xend, ystart:yend];     // SLUCM 2 m specific humidity [kg kg-1]
     NoahmpArray2D<noahmp_real> frc_urb2d[xstart:xend, ystart:yend];    // urban fraction [-]
+    int SF_URBAN_PHYSICS = 0;                                          // urban physics option (0=bulk, 1=SLUCM)
 }
 
 extern "C" {
@@ -285,20 +286,56 @@ static_assert(sizeof(NoahmpIO_type_fi) == NOAHMP_IO_FI_NUM_MEMBERS * sizeof(void
 // Returns sizeof(real(c_kind_noahmp)) as seen by the Fortran compiler.
 extern "C" std::size_t NoahmpRealSize_fi();
 
-// Runs the run-time ABI precision guard once, aborting on mismatch. Invoked from
-// both NoahmpIO_type construction and NoahmpIO_vector::resize so neither skips it.
-void NoahmpIO_AssertAbi();
+// Returns the number of C_PTR members in Fortran's bind(C) NoahmpIO_type_fi.
+extern "C" std::size_t NoahmpIONumMembers_fi();
 
-class NoahmpIO_type {
+// Runs the run-time ABI precision and layout guard, aborting on mismatch.
+// Checks both the library's C++ <-> Fortran boundary (once) and the caller's
+// compiled header sizes against the built library (every call). Redeclared
+// below class NoahmpIO_type with call-site-evaluated default arguments so a
+// stale host header is caught even at -O0 without inline COMDAT merging.
+void NoahmpIO_AssertAbi(std::size_t caller_real_size,
+                        std::size_t caller_num_members,
+                        std::size_t caller_io_size);
+
+// Empty base class whose constructor validates the caller's ABI sizes BEFORE
+// any data member of NoahmpIO_type is initialized or written.
+struct NoahmpIO_AbiCheckBase {
+    NoahmpIO_AbiCheckBase() = default;
+    explicit NoahmpIO_AbiCheckBase(std::size_t caller_real_size,
+                                   std::size_t caller_num_members,
+                                   std::size_t caller_io_size) {
+        NoahmpIO_AssertAbi(caller_real_size, caller_num_members, caller_io_size);
+    }
+};
+
+class NoahmpIO_type : private NoahmpIO_AbiCheckBase {
+
+    struct AbiCheckedTag {};
+
+    // Out-of-line constructor (defined in NoahmpIO.cpp): validates caller ABI
+    // sizes via NoahmpIO_AbiCheckBase before initializing any member or fptr.
+    NoahmpIO_type(AbiCheckedTag,
+                  std::size_t caller_real_size,
+                  std::size_t caller_num_members,
+                  std::size_t caller_io_size);
 
     public:
         // The owner class's real fields, projected from the contract block above.
         @NoahmpMacro:CppStorageFields(m_noahmpio);
 
-        NoahmpIO_type():
-          fptr(
-            @NoahmpMacro:CppBindAddrs(m_noahmpio);
-          ) { NoahmpIO_AssertAbi(); }
+        // All three ABI sizes are call-site default arguments evaluated in the
+        // caller's translation unit (Self defers sizeof(NoahmpIO_type) until the
+        // class is complete) and forwarded untouched to the out-of-line ctor,
+        // avoiding both COMDAT merging at -O0 and writes before ABI validation.
+        template <typename Self = NoahmpIO_type>
+        explicit NoahmpIO_type(std::size_t caller_real_size   = sizeof(noahmp_real),
+                               std::size_t caller_num_members = NOAHMP_IO_FI_NUM_MEMBERS,
+                               std::size_t caller_io_size     = sizeof(Self))
+          : NoahmpIO_type(AbiCheckedTag{},
+                          caller_real_size,
+                          caller_num_members,
+                          caller_io_size) {}
 
         // fptr is self-referential: copy/move without re-pointing would dangle.
         // Copy is deleted; move is kept (vector::resize) and re-points fptr below.
@@ -331,6 +368,13 @@ class NoahmpIO_type {
         NoahmpIO_type_fi fptr;
 };
 
+// Default arguments are evaluated at each caller's call site (never merged
+// across translation units), so NoahmpIO_AssertAbi() with no arguments passes
+// the host TU's header sizes into the library.
+void NoahmpIO_AssertAbi(std::size_t caller_real_size   = sizeof(noahmp_real),
+                        std::size_t caller_num_members = NOAHMP_IO_FI_NUM_MEMBERS,
+                        std::size_t caller_io_size     = sizeof(NoahmpIO_type));
+
 // NoahmpIO_vector mirrors a Fortran allocatable array sized exactly ONCE via
 // NoahmpIOTypeVectInit_fi. Two invariants make std::vector's mutating API unsafe:
 //   1. C++ size and Fortran extent must stay equal; only resize(size, level) does.
@@ -352,7 +396,11 @@ public:
     NoahmpIO_vector& operator=(NoahmpIO_vector&&)      = delete;
 
     // The one supported sizing entry point; errors if called more than once.
-    void resize(size_t size, size_t level);
+    // Default arguments capture the caller TU's header layout at the call site.
+    void resize(size_t size, size_t level,
+                std::size_t caller_real_size   = sizeof(noahmp_real),
+                std::size_t caller_num_members = NOAHMP_IO_FI_NUM_MEMBERS,
+                std::size_t caller_io_size     = sizeof(NoahmpIO_type));
 
     // Read-only / element-access subset, safe once the array is sized.
     using base::operator[];

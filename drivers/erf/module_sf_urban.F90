@@ -3897,9 +3897,11 @@ ENDIF
       END IF distributed_aerodynamics_check										   
 
 
-      QC_URB2D(I,J)=0.01
-
        IF (.not.restart) THEN
+
+      ! ERF: keep QC_URB2D inside the cold-start guard so restarts preserve
+      ! restored canyon specific humidity rather than clobbering it to 0.01.
+      QC_URB2D(I,J)=0.01
 
       XXXR_URB2D(I,J)=0.
       XXXB_URB2D(I,J)=0.

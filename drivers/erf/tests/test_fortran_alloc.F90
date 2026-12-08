@@ -12,7 +12,7 @@ program test_fortran_alloc
   use iso_c_binding,     only : C_INT, C_SIZE_T
   use Machine,           only : c_kind_noahmp
   use NoahmpIO_fi,       only : NoahmpIO_vect, NoahmpIOTypeVectInit_fi, &
-                                NoahmpRealSize_fi
+                                NoahmpRealSize_fi, NoahmpIONumMembers_fi
   use NoahmpIOVarType,   only : NoahmpIO_type
   use NoahmpIOVarInitMod, only : NoahmpIOVarInitDefault
 
@@ -51,7 +51,8 @@ program test_fortran_alloc
   allocate(blk%NSNOW);  blk%NSNOW  = NSNOW
   allocate(blk%NUMRAD); blk%NUMRAD = NUMRAD
   allocate(blk%ITIMESTEP)   ! NoahmpIOVarInitDefault initializes this coupled scalar
-  blk%IOPT_SOIL = 1; blk%IOPT_ALB = 1; blk%IOPT_WETLAND = 0; blk%SF_URBAN_PHYSICS = 0
+  allocate(blk%SF_URBAN_PHYSICS); blk%SF_URBAN_PHYSICS = 0
+  blk%IOPT_SOIL = 1; blk%IOPT_ALB = 1; blk%IOPT_WETLAND = 0
 
   ! ---- allocate all storage ----
   call NoahmpIOVarInitDefault(blk)
@@ -70,10 +71,11 @@ program test_fortran_alloc
   call expect_eq_i(size(blk%XLAT,1), XE-XS+1, "XLAT dim1")
   call expect_eq_i(size(blk%XLAT,2), YE-YS+1, "XLAT dim2")
 
-  ! ---- precision probe agrees with the Fortran coupling real kind ----
+  ! ---- precision + member-count probes agree with Fortran ABI ----
   rsize = NoahmpRealSize_fi()
   call expect(rsize == 4_C_SIZE_T .or. rsize == 8_C_SIZE_T, "RealSize 4 or 8")
   call expect_eq_i(int(rsize), storage_size(probe)/8, "RealSize == sizeof(real)")
+  call expect(NoahmpIONumMembers_fi() > 0_C_SIZE_T, "NumMembers > 0")
 
   ! ---- idempotent re-init with the SAME size is a no-op, not an abort ----
   call NoahmpIOTypeVectInit_fi(level, nblocks)

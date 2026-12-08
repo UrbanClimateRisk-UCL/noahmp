@@ -66,7 +66,8 @@ program test_water_flux_units
   allocate(blk%NUMRAD); blk%NUMRAD = NUMRAD
   allocate(blk%ITIMESTEP)               ! initialized by NoahmpIOVarInitDefault
   allocate(blk%DTBL);   blk%DTBL   = DT ! used by ACSNOM / IRELOSS accumulations
-  blk%IOPT_SOIL = 1; blk%IOPT_ALB = 1; blk%IOPT_WETLAND = 0; blk%SF_URBAN_PHYSICS = 0
+  allocate(blk%SF_URBAN_PHYSICS); blk%SF_URBAN_PHYSICS = 0
+  blk%IOPT_SOIL = 1; blk%IOPT_ALB = 1; blk%IOPT_WETLAND = 0
   call NoahmpIOVarInitDefault(blk)      ! zeroes QTDRAIN/SFCRUNOFF/UDRUNOFF
 
   ! ---- build a minimal noahmp column and allocate its water arrays ----

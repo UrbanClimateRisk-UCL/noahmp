@@ -62,6 +62,7 @@ contains
     blk%IOPT_SOIL        = 1
     blk%IOPT_ALB         = 1
     blk%IOPT_WETLAND     = 0
+    if (.not. associated(blk%SF_URBAN_PHYSICS)) allocate(blk%SF_URBAN_PHYSICS)
     blk%SF_URBAN_PHYSICS = 0
   end subroutine noahmp_test_prep_block
 

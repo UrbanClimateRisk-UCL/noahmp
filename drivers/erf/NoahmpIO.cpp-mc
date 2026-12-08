@@ -37,10 +37,13 @@ void NoahmpIO_fatal(const char* msg) {
 // host handler. Fortran prints its own diagnostic first, so no message is forwarded.
 extern "C" void NoahmpIO_fatal_c() { NoahmpIO_fatal(nullptr); }
 
-// Run-time ABI guard: verifies DOUBLE_PREC precision consistency across compilers.
-// Layout/order covered by codegen static_assert; see "ABI guards" in NoahmpIO.H.
-void NoahmpIO_AssertAbi() {
-    static const bool ok = []() -> bool {
+// Run-time ABI guard: verifies DOUBLE_PREC precision and member-count
+// consistency across the separately-compiled C++ and Fortran objects, AND
+// verifies the caller's compiled header matches the built library.
+void NoahmpIO_AssertAbi(std::size_t caller_real_size,
+                        std::size_t caller_num_members,
+                        std::size_t caller_io_size) {
+    static const bool lib_ok = []() -> bool {
         const std::size_t fortran_real_size = NoahmpRealSize_fi();
         if (fortran_real_size != sizeof(noahmp_real)) {
             std::cerr << "NoahmpIO precision mismatch: Fortran coupling real is "
@@ -51,10 +54,56 @@ void NoahmpIO_AssertAbi() {
                       << std::endl;
             NoahmpIO_fatal(nullptr);
         }
+        const std::size_t fortran_num_members = NoahmpIONumMembers_fi();
+        if (fortran_num_members != NOAHMP_IO_FI_NUM_MEMBERS) {
+            std::cerr << "NoahmpIO ABI member-count mismatch: Fortran "
+                         "NoahmpIO_type_fi has " << fortran_num_members
+                      << " pointer members but library C++ expects "
+                      << NOAHMP_IO_FI_NUM_MEMBERS
+                      << ". Regenerate with tools/NoahmpMacro.py and rebuild "
+                         "both libnoahmp and the host executable."
+                      << std::endl;
+            NoahmpIO_fatal(nullptr);
+        }
         return true;
     }();
-    (void)ok;
+    (void)lib_ok;
+
+    if (caller_real_size != sizeof(noahmp_real)) {
+        std::cerr << "NoahmpIO caller precision mismatch: host compiled with "
+                     "sizeof(noahmp_real) = " << caller_real_size
+                  << " bytes but libnoahmp was built with "
+                  << sizeof(noahmp_real) << " bytes." << std::endl;
+        NoahmpIO_fatal(nullptr);
+    }
+    if (caller_num_members != NOAHMP_IO_FI_NUM_MEMBERS) {
+        std::cerr << "NoahmpIO caller ABI member-count mismatch: host header "
+                     "has " << caller_num_members
+                  << " pointer members but libnoahmp was built with "
+                  << NOAHMP_IO_FI_NUM_MEMBERS
+                  << ". Rebuild the host executable against the current "
+                     "NoahmpIO.H." << std::endl;
+        NoahmpIO_fatal(nullptr);
+    }
+    if (caller_io_size != sizeof(NoahmpIO_type)) {
+        std::cerr << "NoahmpIO caller layout mismatch: host compiled with "
+                     "sizeof(NoahmpIO_type) = " << caller_io_size
+                  << " bytes but libnoahmp was built with "
+                  << sizeof(NoahmpIO_type)
+                  << " bytes. Rebuild the host executable against the current "
+                     "NoahmpIO.H." << std::endl;
+        NoahmpIO_fatal(nullptr);
+    }
 }
+
+NoahmpIO_type::NoahmpIO_type(AbiCheckedTag,
+                             std::size_t caller_real_size,
+                             std::size_t caller_num_members,
+                             std::size_t caller_io_size):
+  NoahmpIO_AbiCheckBase(caller_real_size, caller_num_members, caller_io_size),
+  fptr(
+    @NoahmpMacro:CppBindAddrs(m_noahmpio);
+  ) {}
 
 void NoahmpIO_type::ScalarInitDefault() {
      NoahmpIOScalarInitDefault_fi(&fptr);
@@ -118,9 +167,12 @@ void NoahmpIO_type::VarInitDefault() {
 };
 
 
-void NoahmpIO_vector::resize(size_t size, size_t level) {
-     // Run-time ABI precision cross-check (DOUBLE_PREC must match across compilers).
-     NoahmpIO_AssertAbi();
+void NoahmpIO_vector::resize(size_t size, size_t level,
+                             std::size_t caller_real_size,
+                             std::size_t caller_num_members,
+                             std::size_t caller_io_size) {
+     // Run-time ABI precision and layout cross-check (caller TU vs libnoahmp vs Fortran).
+     NoahmpIO_AssertAbi(caller_real_size, caller_num_members, caller_io_size);
      if (initialized_) {
          std::cerr << "NoahmpIO_vector::resize(size, level): the block array has "
                       "already been initialized and cannot be resized again; the "

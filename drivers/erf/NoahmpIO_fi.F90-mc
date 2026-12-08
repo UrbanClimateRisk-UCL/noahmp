@@ -285,4 +285,16 @@ contains
     nbytes = C_SIZEOF(probe)
   end function NoahmpRealSize_fi
 
+  ! Member-count guard: report the number of C_PTR slots in Fortran's bind(C)
+  ! NoahmpIO_type_fi so C++ can detect a stale header / compiled-library mismatch
+  ! at runtime alongside NoahmpRealSize_fi (see NoahmpIO_AssertAbi).
+  function NoahmpIONumMembers_fi() bind(C, name="NoahmpIONumMembers_fi") result(nmembers)
+    use iso_c_binding, only : C_SIZE_T, C_PTR, C_SIZEOF
+    implicit none
+    integer(C_SIZE_T) :: nmembers
+    type(NoahmpIO_type_fi) :: probe
+    type(C_PTR) :: ptr_probe
+    nmembers = C_SIZEOF(probe) / C_SIZEOF(ptr_probe)
+  end function NoahmpIONumMembers_fi
+
 end module NoahmpIO_fi
