@@ -50,16 +50,19 @@ int main() {
     CHECK(std::is_standard_layout<NoahmpIO_type_fi>::value);
     CHECK_EQ(sizeof(NoahmpIO_type_fi),
              NOAHMP_IO_FI_NUM_MEMBERS * sizeof(void*));
-    CHECK_EQ(NOAHMP_IO_FI_NUM_MEMBERS, 215u);
-    // The new forcing contract is appended; no preceding member may move.
+    CHECK_EQ(NOAHMP_IO_FI_NUM_MEMBERS, 216u);
+    // The new forcing/restart contract is appended; no preceding member may move.
     CHECK_EQ(offsetof(NoahmpIO_type_fi, SWDDIR), 212u * sizeof(void*));
     CHECK_EQ(offsetof(NoahmpIO_type_fi, SWDDIF), 213u * sizeof(void*));
     CHECK_EQ(offsetof(NoahmpIO_type_fi, HAVE_SW_SPLIT), 214u * sizeof(void*));
+    CHECK_EQ(offsetof(NoahmpIO_type_fi, STRICT_RESTART), 215u * sizeof(void*));
     CHECK((std::is_same<decltype(NoahmpIO_type::SWDDIR), NoahmpArray2D<noahmp_real>>::value));
     CHECK((std::is_same<decltype(NoahmpIO_type::SWDDIF), NoahmpArray2D<noahmp_real>>::value));
     CHECK((std::is_same<decltype(NoahmpIO_type::HAVE_SW_SPLIT), int>::value));
+    CHECK((std::is_same<decltype(NoahmpIO_type::STRICT_RESTART), int>::value));
     NoahmpIO_type defaults;
     CHECK_EQ(defaults.HAVE_SW_SPLIT, 0);
+    CHECK_EQ(defaults.STRICT_RESTART, 1);
     CHECK(defaults.SWDDIR.data == nullptr);
     CHECK(defaults.SWDDIF.data == nullptr);
     CHECK_EQ(NoahmpIONumMembers_fi(), NOAHMP_IO_FI_NUM_MEMBERS);

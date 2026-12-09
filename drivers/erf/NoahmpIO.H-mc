@@ -254,6 +254,7 @@
     NoahmpArray2D<noahmp_real> SWDDIR[xstart:xend, ystart:yend];       // direct solar down [W m-2]
     NoahmpArray2D<noahmp_real> SWDDIF[xstart:xend, ystart:yend];       // diffuse solar down [W m-2]
     int HAVE_SW_SPLIT = 0;                                        // 1 when the host supplies both components
+    int STRICT_RESTART = 1;                                       // 1=fail closed on missing optional/urban restart vars, 0=legacy fallback
 }
 
 extern "C" {

@@ -173,6 +173,48 @@ program test_io_restart_urban
      call tio_mpi_finalize()
      call exit(1)
 
+  case ("legacy_nonstrict")
+     ! With STRICT_RESTART == 0, legacy checkpoints lacking urban state and
+     ! banded soil albedo are permitted to fall back to cold-init values.
+     dir = "rst_urban_legacy_nonstrict"
+     groption = 0
+     call enable_urban(blk)
+     blk%SF_URBAN_PHYSICS = 0
+     call NoahmpWriteRestart(blk, trim(dir), 1)
+     ! Also strip ALBSOILDIRXY to exercise non-urban legacy fallback.
+     call ncchk(nf90_open(trim(dir)//"/Level_0.nc", NF90_WRITE, ncid), "open nonstrict fixture")
+     call ncchk(nf90_redef(ncid), "redef nonstrict fixture")
+     call ncchk(nf90_inq_varid(ncid, "ALBSOILDIRXY", vid), "find ALBSOILDIRXY")
+     call ncchk(nf90_rename_var(ncid, vid, "REMOVED_ALBSOILDIRXY"), "rename ALBSOILDIRXY")
+     call ncchk(nf90_enddef(ncid), "enddef nonstrict fixture")
+     call ncchk(nf90_close(ncid), "close nonstrict fixture")
+     blk%SF_URBAN_PHYSICS = 1
+     blk%STRICT_RESTART = 0
+     blk%tr_urb2d = 299.5_kind_noahmp
+     call NoahmpReadRestart(blk, trim(dir), 1)
+     call tio_expect(all(blk%tr_urb2d == 299.5_kind_noahmp), &
+          "non-strict legacy restart preserves pre-existing cold-init TR_URB2D")
+     call tio_mpi_finalize()
+     call tio_finish("test_io_restart_urban (legacy_nonstrict)")
+
+  case ("missing_albsoil")
+     ! Under default STRICT_RESTART == 1, missing ALBSOILDIRXY must abort.
+     dir = "rst_urban_missing_albsoil"
+     groption = 0
+     call enable_urban(blk)
+     call visit_urban(blk, FILL)
+     call NoahmpWriteRestart(blk, trim(dir), 1)
+     call ncchk(nf90_open(trim(dir)//"/Level_0.nc", NF90_WRITE, ncid), "open albsoil fixture")
+     call ncchk(nf90_redef(ncid), "redef albsoil fixture")
+     call ncchk(nf90_inq_varid(ncid, "ALBSOILDIRXY", vid), "find ALBSOILDIRXY")
+     call ncchk(nf90_rename_var(ncid, vid, "REMOVED_ALBSOILDIRXY"), "rename ALBSOILDIRXY")
+     call ncchk(nf90_enddef(ncid), "enddef albsoil fixture")
+     call ncchk(nf90_close(ncid), "close albsoil fixture")
+     call NoahmpReadRestart(blk, trim(dir), 1)
+     write(0,'(A)') "test_io_restart_urban: missing required field did NOT abort"
+     call tio_mpi_finalize()
+     call exit(1)
+
   case ("qc_preserve")
      ! Verify urban_var_init seeds QC_URB2D = 0.01 on cold start (restart=.false.,
      ! including overwriting NaN) and preserves restored QC_URB2D bit-exactly on

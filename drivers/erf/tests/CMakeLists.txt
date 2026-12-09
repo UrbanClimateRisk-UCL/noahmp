@@ -238,12 +238,14 @@ add_test(NAME io_restart_urban_roundtrip COMMAND test_io_restart_urban roundtrip
 add_test(NAME io_restart_urban_greenroof COMMAND test_io_restart_urban greenroof)
 add_test(NAME io_restart_urban_gate      COMMAND test_io_restart_urban gate)
 add_test(NAME io_restart_urban_legacy    COMMAND test_io_restart_urban legacy)
+add_test(NAME io_restart_urban_legacy_nonstrict COMMAND test_io_restart_urban legacy_nonstrict)
 add_test(NAME io_restart_urban_qc        COMMAND test_io_restart_urban qc_preserve)
-foreach(selector missing missing3d missing_diag missing_gr missing_gr_coeff)
+foreach(selector missing missing3d missing_diag missing_gr missing_gr_coeff missing_albsoil)
     add_test(NAME io_restart_urban_${selector} COMMAND test_io_restart_urban ${selector})
 endforeach()
 foreach(pair "legacy;TR_URB2D" "missing;TR_URB2D" "missing3d;TRL_URB3D"
-             "missing_diag;LH_URB2D" "missing_gr;SMR_URB3D" "missing_gr_coeff;CMGR_SFCDIF")
+             "missing_diag;LH_URB2D" "missing_gr;SMR_URB3D" "missing_gr_coeff;CMGR_SFCDIF"
+             "missing_albsoil;ALBSOILDIRXY")
     list(GET pair 0 selector)
     list(GET pair 1 field)
     set_tests_properties(io_restart_urban_${selector} PROPERTIES

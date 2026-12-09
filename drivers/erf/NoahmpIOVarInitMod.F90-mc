@@ -28,6 +28,10 @@ contains
        allocate(NoahmpIO%HAVE_SW_SPLIT)
        NoahmpIO%HAVE_SW_SPLIT = 0
     endif
+    if (.not. associated(NoahmpIO%STRICT_RESTART)) then
+       allocate(NoahmpIO%STRICT_RESTART)
+       NoahmpIO%STRICT_RESTART = 1
+    endif
 
     associate(                               &
               XSTART  =>  NoahmpIO%XSTART   ,&
