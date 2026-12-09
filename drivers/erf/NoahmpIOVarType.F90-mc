@@ -357,6 +357,7 @@ module NoahmpIOVarType
     real(kind=kind_noahmp), allocatable, dimension(:,:,:)  ::  trl_urb3d
     real(kind=kind_noahmp), allocatable, dimension(:,:,:)  ::  tbl_urb3d
     real(kind=kind_noahmp), allocatable, dimension(:,:,:)  ::  tgl_urb3d
+    real(kind=kind_noahmp), allocatable, dimension(:,:)    ::  ah_urb2d  ! applied tile anthropogenic heat [W m-2]
     real(kind=kind_noahmp), allocatable, dimension(:,:)    ::  sh_urb2d
     real(kind=kind_noahmp), allocatable, dimension(:,:)    ::  lh_urb2d
     real(kind=kind_noahmp), allocatable, dimension(:,:)    ::  g_urb2d
@@ -453,8 +454,6 @@ module NoahmpIOVarType
     real(kind=kind_noahmp), allocatable, dimension(:,:,:)  ::  DG_URB3D
     real(kind=kind_noahmp), allocatable, dimension(:,:,:)  ::  LFR_URB3D
     real(kind=kind_noahmp), allocatable, dimension(:,:,:)  ::  LFG_URB3D
-    real(kind=kind_noahmp), allocatable, dimension(:,:)    ::  SWDDIR              ! solar down at surface [W m-2]
-    real(kind=kind_noahmp), allocatable, dimension(:,:)    ::  SWDDIF
 
 ! 2D variables not used in WRF - should be removed?
 

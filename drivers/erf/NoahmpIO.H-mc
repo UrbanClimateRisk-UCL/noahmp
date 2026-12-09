@@ -248,6 +248,12 @@
     NoahmpArray2D<noahmp_real> frc_urb2d[xstart:xend, ystart:yend];    // urban fraction [-]
     int SF_URBAN_PHYSICS = 0;                                          // urban physics option (0=bulk, 1=SLUCM)
     NoahmpArray3D<noahmp_real> DZ8W[xstart:xend, kms:kme, ystart:yend]; // thickness of atmo layers [m]
+
+    // Host-supplied shortwave split -- APPENDED (order is ABI order).
+    // Explicit availability distinguishes valid nighttime zeros from absent forcing.
+    NoahmpArray2D<noahmp_real> SWDDIR[xstart:xend, ystart:yend];       // direct solar down [W m-2]
+    NoahmpArray2D<noahmp_real> SWDDIF[xstart:xend, ystart:yend];       // diffuse solar down [W m-2]
+    int HAVE_SW_SPLIT = 0;                                        // 1 when the host supplies both components
 }
 
 extern "C" {

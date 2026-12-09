@@ -24,6 +24,7 @@ module NoahmpTestSupport
   implicit none
   private
 
+  public :: noahmp_test_sw_split
   public :: noahmp_test_prep_block
   public :: noahmp_test_read_xlat, noahmp_test_read_smois
   public :: noahmp_test_write_hfx, noahmp_test_read_table
@@ -113,5 +114,21 @@ contains
        val = blk%CSOIL_TABLE
     end select
   end function noahmp_test_read_table
+
+  ! Probe both new array handles and the scalar pointer, then write back through
+  ! Fortran to prove aliasing (including after the C++ owner is moved).
+  subroutine noahmp_test_sw_split(level, blkid, i, j, direct, diffuse, have) bind(C)
+    integer(C_INT), value, intent(in) :: level, blkid, i, j
+    real(c_kind_noahmp), intent(out) :: direct, diffuse
+    integer(C_INT), intent(out) :: have
+    type(NoahmpIO_type), pointer :: blk
+    call get_block(level, blkid, blk)
+    direct = blk%SWDDIR(i,j)
+    diffuse = blk%SWDDIF(i,j)
+    have = blk%HAVE_SW_SPLIT
+    blk%SWDDIR(i,j) = direct + 1.0_c_kind_noahmp
+    blk%SWDDIF(i,j) = diffuse + 2.0_c_kind_noahmp
+    blk%HAVE_SW_SPLIT = 0
+  end subroutine noahmp_test_sw_split
 
 end module NoahmpTestSupport

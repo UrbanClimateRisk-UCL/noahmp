@@ -45,6 +45,7 @@ contains
     integer                             :: JMONTH, JDAY
     real(kind=kind_noahmp)              :: SOLAR_TIME
     logical, allocatable                :: dz8w_fallback(:,:)
+    logical, allocatable                :: sw_split_valid(:,:)
 
       ! ERF provides one atmospheric level; WRF physics expects two -- duplicate layer 1 into layer 2.
       NoahmpIO%P8W(:, 2, :) = NoahmpIO%P8W(:, 1, :)
@@ -67,8 +68,15 @@ contains
       end where
       NoahmpIO%DZ8W(:, 2, :) = NoahmpIO%DZ8W(:, 1, :)                  ! duplicate layer 1 into layer 2
 
-      NoahmpIO%SWDDIR = NoahmpIO%SWDOWN*0.7                    ! following noahmplsm ATM 70% direct radiation
-      NoahmpIO%SWDDIF = NoahmpIO%SWDOWN*0.3                    ! following noahmplsm ATM 30% diffuse radiation
+      allocate(sw_split_valid(NoahmpIO%xstart:NoahmpIO%xend, NoahmpIO%ystart:NoahmpIO%yend))
+      sw_split_valid = NoahmpIO%HAVE_SW_SPLIT == 1 .and. &
+                       NoahmpIO%SWDDIR >= 0.0_kind_noahmp .and. NoahmpIO%SWDDIF >= 0.0_kind_noahmp
+      ! Preserve valid supplied components, including nighttime zeros. Keep the
+      ! original validity mask for SLUCM, whose legacy fallback differs.
+      where (.not. sw_split_valid)
+         NoahmpIO%SWDDIR = NoahmpIO%SWDOWN*0.7
+         NoahmpIO%SWDDIF = NoahmpIO%SWDOWN*0.3
+      end where
 
       IF (NoahmpIO%ITIMESTEP == 1) THEN
          if (NoahmpIO%rank == 0) write(*,'("Noah-MP ITIMESTEP == 1 setting initial guess for variables")')
@@ -235,7 +243,7 @@ contains
     ! reads the Noah-MP (rural) value it then overwrites. SLUCM only --
     ! sf_urban_physics 2/3 (BEP, BEP+BEM) are multi-layer schemes that inject
     ! drag and TKE at several levels and do not belong in an LSM tile.
-    if ( NoahmpIO%SF_URBAN_PHYSICS == 1 ) call NoahmpUrbanDriverMain(NoahmpIO)
+    if ( NoahmpIO%SF_URBAN_PHYSICS == 1 ) call NoahmpUrbanDriverMain(NoahmpIO, sw_split_valid)
 
     end if
 

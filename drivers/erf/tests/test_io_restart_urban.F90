@@ -11,29 +11,13 @@
 !     run's checkpoint is byte-for-byte what it was before urban restart I/O
 !     existed (asserted by variable ABSENCE, not just by "it still works");
 !   * the green-roof set (CMCR/TGR/TGRL/SMR) appears only under GROPTION == 1;
-!   * reading a checkpoint that predates urban restart I/O does NOT abort -- the
-!     urban canopy keeps its cold-start values and the reader warns.
+!   * missing active state or diagnostics abort through NoahmpIO_abort, including
+!     legacy files with no urban state; inactive green-roof fields are optional.
 !
-! Single-rank like test_io_restart, so one block's hyperslab spans the domain.
-!
-! The urban arrays are allocated by re-running NoahmpIOVarInitDefault after
-! flipping SF_URBAN_PHYSICS to 1 (every allocate in it is `if (.not.
-! allocated)`-guarded, so this is idempotent for the non-urban set and simply
-! adds the urban set with the production bounds). GROPTION normally comes from
-! URBPARM.TBL via urban_param_init; this test sets the module variable directly
-! so both branches are reachable without the table.
-!
-! Selector argv(1):
-!   roundtrip (default) -- GROPTION = 0. Fill/write/verify-metadata/zero/read
-!       and require bit-exact recovery; assert the green-roof set is ABSENT.
-!   greenroof           -- GROPTION = 1. Same, with the green-roof set PRESENT
-!       and round-tripping.
-!   gate                -- SF_URBAN_PHYSICS = 0 with the urban arrays allocated:
-!       the checkpoint must contain no urban variable at all.
-!   legacy              -- write a non-urban checkpoint, then read it back as an
-!       SF_URBAN_PHYSICS = 1 run. Must NOT abort, must leave the urban arrays
-!       untouched, and must warn. (An abort would kill the process before
-!       tio_finish prints PASS, so this is a plain must-pass case.)
+! Selectors: roundtrip (default), greenroof, gate, qc_preserve; expected-fatal
+! selectors legacy, missing, missing3d, missing_diag, missing_gr, missing_gr_coeff.
+! Missing-field fixtures rename ONE variable in an otherwise complete file.
+! Single-rank NetCDF; the linked test handler proves use of the host fatal path.
 ! ===========================================================================
 program test_io_restart_urban
 
@@ -54,7 +38,8 @@ program test_io_restart_urban
   integer, parameter :: FILL = 1, ZERO = 2, CHECK = 3
 
   type(NoahmpIO_type), pointer :: blk
-  integer :: comm
+  integer :: comm, ncid, vid
+  character(len=32) :: missing_var
   integer, parameter :: NX = 4, NY = 3, NSOIL = 4, NSNOW = 3
   character(len=32)  :: which
   character(len=64)  :: dir
@@ -91,8 +76,17 @@ program test_io_restart_urban
      call expect_var(trim(dir), "DRELG_URB2D",   .true.)
      call expect_var(trim(dir), "UST_URB2D",     .true.)
      call expect_var(trim(dir), "SH_URB2D",      .true.)
+     call expect_var(trim(dir), "AH_URB2D", .true.)
+     call expect_var(trim(dir), "Q2_URB2D", .true.)
+     call expect_var(trim(dir), "TH2_URB2D", .true.)
+     call expect_var(trim(dir), "TS_URB2D", .true.)
+     call expect_var(trim(dir), "G_URB2D", .true.)
+     call expect_var(trim(dir), "RN_URB2D", .true.)
+     call expect_var(trim(dir), "LH_URB2D", .true.)
      call expect_var(trim(dir), "CMCR_URB2D",    groption == 1)
      call expect_var(trim(dir), "SMR_URB3D",     groption == 1)
+     call expect_var(trim(dir), "CHGR_SFCDIF", groption == 1)
+     call expect_var(trim(dir), "CMGR_SFCDIF", groption == 1)
 
      ! Wipe, restore, require bit-exact recovery.
      call visit_urban(blk, ZERO)
@@ -128,6 +122,13 @@ program test_io_restart_urban
      call expect_var(trim(dir), "DRELR_URB2D",   .false.)
      call expect_var(trim(dir), "UST_URB2D",     .false.)
      call expect_var(trim(dir), "SH_URB2D",      .false.)
+     call expect_var(trim(dir), "AH_URB2D", .false.)
+     call expect_var(trim(dir), "Q2_URB2D", .false.)
+     call expect_var(trim(dir), "TH2_URB2D", .false.)
+     call expect_var(trim(dir), "TS_URB2D", .false.)
+     call expect_var(trim(dir), "G_URB2D", .false.)
+     call expect_var(trim(dir), "RN_URB2D", .false.)
+     call expect_var(trim(dir), "LH_URB2D", .false.)
      call expect_var(trim(dir), "CMCR_URB2D",    .false.)
      ! ... and the Noah-MP set is of course still there.
      call expect_var(trim(dir), "TSLB",          .true.)
@@ -135,26 +136,42 @@ program test_io_restart_urban
      call tio_mpi_finalize()
      call tio_finish("test_io_restart_urban (gate)")
 
-  case ("legacy")
-     ! A checkpoint written before urban restart I/O existed: no urban variables
-     ! and no SF_URBAN_PHYSICS = 1 tag. Restarting an urban run off it must warn
-     ! and continue, not abort, leaving the cold-start urban state in place.
-     dir = "rst_urban_legacy"
+  case ("legacy", "missing", "missing3d", "missing_diag", "missing_gr", "missing_gr_coeff")
+     dir = "rst_urban_"//trim(which)
      groption = 0
+     if (trim(which) == "missing_gr" .or. trim(which) == "missing_gr_coeff") groption = 1
      call enable_urban(blk)
-     blk%SF_URBAN_PHYSICS = 0
+     call visit_urban(blk, FILL)
+     if (trim(which) == "legacy") blk%SF_URBAN_PHYSICS = 0
      call NoahmpWriteRestart(blk, trim(dir), 1)
-     call expect_var(trim(dir), "TR_URB2D", .false.)
-
      blk%SF_URBAN_PHYSICS = 1
-     call visit_urban(blk, FILL)          ! stand-in for urban_var_init cold state
-     call NoahmpReadRestart(blk, trim(dir), 1)
-     ! Reaching here at all is the headline assertion: no abort. The cold-start
-     ! values must survive untouched.
-     call visit_urban(blk, CHECK)
 
+     select case (trim(which))
+     case ("legacy")
+        missing_var = "TR_URB2D"
+     case ("missing")
+        missing_var = "TR_URB2D"
+     case ("missing3d")
+        missing_var = "TRL_URB3D"
+     case ("missing_diag")
+        missing_var = "LH_URB2D"
+     case ("missing_gr")
+        missing_var = "SMR_URB3D"
+     case ("missing_gr_coeff")
+        missing_var = "CMGR_SFCDIF"
+     end select
+     if (trim(which) /= "legacy") then
+        call ncchk(nf90_open(trim(dir)//"/Level_0.nc", NF90_WRITE, ncid), "open missing-field fixture")
+        call ncchk(nf90_redef(ncid), "redef fixture")
+        call ncchk(nf90_inq_varid(ncid, trim(missing_var), vid), "find fixture variable")
+        call ncchk(nf90_rename_var(ncid, vid, "REMOVED_"//trim(missing_var)), "rename fixture variable")
+        call ncchk(nf90_enddef(ncid), "enddef fixture")
+        call ncchk(nf90_close(ncid), "close fixture")
+     endif
+     call NoahmpReadRestart(blk, trim(dir), 1)
+     write(0,'(A)') "test_io_restart_urban: missing required field did NOT abort"
      call tio_mpi_finalize()
-     call tio_finish("test_io_restart_urban (legacy)")
+     call exit(1)
 
   case ("qc_preserve")
      ! Verify urban_var_init seeds QC_URB2D = 0.01 on cold start (restart=.false.,
@@ -274,9 +291,18 @@ contains
     call op2d(b%drelg_urb2d,   223, mode, "drelg_urb2d")
     call op2d(b%ust_urb2d,     228, mode, "ust_urb2d")
     call op2d(b%sh_urb2d,      229, mode, "sh_urb2d")
+    call op2d(b%lh_urb2d, 230, mode, "lh_urb2d")
+    call op2d(b%rn_urb2d, 231, mode, "rn_urb2d")
+    call op2d(b%g_urb2d, 232, mode, "g_urb2d")
+    call op2d(b%ts_urb2d, 233, mode, "ts_urb2d")
+    call op2d(b%th2_urb2d, 234, mode, "th2_urb2d")
+    call op2d(b%q2_urb2d, 235, mode, "q2_urb2d")
+    call op2d(b%ah_urb2d, 236, mode, "ah_urb2d")
 
     if (groption == 1) then
        call op2d(b%cmcr_urb2d, 224, mode, "cmcr_urb2d")
+       call op2d(b%cmgr_sfcdif, 237, mode, "cmgr_sfcdif")
+       call op2d(b%chgr_sfcdif, 238, mode, "chgr_sfcdif")
        call op2d(b%tgr_urb2d,  225, mode, "tgr_urb2d")
        call op3d(b%tgrl_urb3d, 226, mode, "tgrl_urb3d")
        call op3d(b%smr_urb3d,  227, mode, "smr_urb3d")

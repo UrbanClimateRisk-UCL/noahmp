@@ -54,6 +54,7 @@ program test_io_restart_step
   use NoahmpDriverMainMod,  only : NoahmpDriverMain
   use NoahmpWriteRestartMod,only : NoahmpWriteRestart
   use NoahmpReadRestartMod, only : NoahmpReadRestart
+  use module_sf_urban, only : ahoption
   use NoahmpTestIOSupport
 
   implicit none
@@ -73,8 +74,8 @@ program test_io_restart_step
   end type scenario_t
 
   integer, parameter :: NX = 4, NY = 4, NSOIL = 4
-  character(len=16), parameter :: ALL_SCENARIOS(7) = &
-       [ character(len=16) :: "land", "rain", "snow", "carbon", "glacier", "groundwater", "urban" ]
+  character(len=16), parameter :: ALL_SCENARIOS(8) = &
+       [ character(len=16) :: "land", "rain", "snow", "carbon", "glacier", "groundwater", "urban", "urban_split" ]
 
   integer           :: comm, k, nscn
   character(len=32) :: which
@@ -132,6 +133,12 @@ contains
     call init_block(A, trim(path), bcomm, s)
     call init_block(B, trim(path), bcomm, s)
     call init_block(C, trim(path), bcomm, s)
+    if (trim(s%name) == "urban_split") then
+       ! Include an inactive urban tile: applied AH must remain zero there.
+       A%frc_urb2d(0,0) = 0.0_kind_noahmp
+       B%frc_urb2d(0,0) = 0.0_kind_noahmp
+       C%frc_urb2d(0,0) = 0.0_kind_noahmp
+    endif
 
     call tio_expect(size(A%TSK,1) == NX .and. size(A%TSK,2) == NY, &
                     trim(s%name)//": state arrays span the full domain (non-empty)")
@@ -163,6 +170,18 @@ contains
 
     ! leg C: restart the checkpoint into a fresh block, then step N
     call NoahmpReadRestart(C, trim(dir), 1)
+    ! Test continuity BEFORE another step can recompute the diagnostics.
+    if (s%sf_urban == 1) then
+       call cmp2d(s, "SH_URB2D reload", B%sh_urb2d, C%sh_urb2d)
+       call cmp2d(s, "UST_URB2D reload", B%ust_urb2d, C%ust_urb2d)
+       call cmp2d(s, "LH_URB2D reload", B%lh_urb2d, C%lh_urb2d)
+       call cmp2d(s, "RN_URB2D reload", B%rn_urb2d, C%rn_urb2d)
+       call cmp2d(s, "G_URB2D reload", B%g_urb2d, C%g_urb2d)
+       call cmp2d(s, "TS_URB2D reload", B%ts_urb2d, C%ts_urb2d)
+       call cmp2d(s, "TH2_URB2D reload", B%th2_urb2d, C%th2_urb2d)
+       call cmp2d(s, "Q2_URB2D reload", B%q2_urb2d, C%q2_urb2d)
+       call cmp2d(s, "AH_URB2D reload", B%ah_urb2d, C%ah_urb2d)
+    endif
     call step(C, s%nsteps, s)
 
     ! activity guard: the subsystem must have actually fired in leg A, else a
@@ -303,7 +322,7 @@ contains
        s%rainbl = 8.0_c_kind_noahmp; s%sr = 0.0_c_kind_noahmp
        s%iopt_runsub = 1                               ! TOPMODEL + groundwater (SIMGM)
        s%signature = "ZWT"
-    case ("urban")
+    case ("urban", "urban_split")
        s%nsteps = 4
        s%tair = 296.0_c_kind_noahmp; s%qv = 0.008_c_kind_noahmp
        s%swdown = 550.0_c_kind_noahmp; s%glw = 350.0_c_kind_noahmp
@@ -453,7 +472,34 @@ contains
        blk%DECLIN = 0.23_c_kind_noahmp
     end if
     blk%ITIMESTEP      = it_in
+    if (trim(s%name) == "urban_split") then
+       ahoption = 1
+       blk%HAVE_SW_SPLIT = 1
+       blk%SWDDIR = 0.2_c_kind_noahmp * blk%SWDOWN
+       blk%SWDDIF = blk%SWDOWN - blk%SWDDIR
+       if (it_in == 2) then
+          blk%SWDOWN = 0.0_c_kind_noahmp
+          blk%SWDDIR = 0.0_c_kind_noahmp
+          blk%SWDDIF = 0.0_c_kind_noahmp
+       elseif (it_in == 3) then
+          blk%SWDDIR = -1.0_c_kind_noahmp
+          blk%SWDDIF = -1.0_c_kind_noahmp
+       endif
+    endif
     call NoahmpDriverMain(blk)
+    if (trim(s%name) == "urban_split") then
+       if (it_in == 3) then
+          call tio_expect(all(blk%SWDDIR == blk%SWDOWN*0.7), "invalid rural direct fallback")
+          call tio_expect(all(blk%SWDDIF == blk%SWDOWN*0.3), "invalid rural diffuse fallback")
+       else
+          call tio_expect(all(blk%SWDDIR == 0.2_c_kind_noahmp*blk%SWDOWN), "host direct SW preserved")
+          call tio_expect(all(blk%SWDDIF == blk%SWDOWN-blk%SWDDIR), "host diffuse SW conserved")
+       endif
+       call tio_expect(blk%ah_urb2d(0,0) == 0.0_kind_noahmp, "zero-fraction tile has zero applied AH")
+       call tio_expect(maxval(blk%ah_urb2d) > 0.0_kind_noahmp, "active urban tiles report applied AH")
+    elseif (s%sf_urban == 1) then
+       call tio_expect(all(blk%ah_urb2d == 0.0_kind_noahmp), "AHOPTION=0 gives zero applied AH")
+    endif
   end subroutine step
 
   ! Assumed-shape so negative-indexed snow arrays re-index 1..size identically.

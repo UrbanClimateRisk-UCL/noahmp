@@ -23,6 +23,12 @@ contains
 
     type(NoahmpIO_type), intent(inout) :: NoahmpIO
 
+    ! Pure-Fortran callers have no C++ scalar owner. Preserve a wired host flag.
+    if (.not. associated(NoahmpIO%HAVE_SW_SPLIT)) then
+       allocate(NoahmpIO%HAVE_SW_SPLIT)
+       NoahmpIO%HAVE_SW_SPLIT = 0
+    endif
+
     associate(                               &
               XSTART  =>  NoahmpIO%XSTART   ,&
               XEND    =>  NoahmpIO%XEND     ,&
@@ -35,13 +41,15 @@ contains
               NUMRAD  =>  NoahmpIO%NUMRAD    &
              )
 
+    ! Applied AH is defined as zero wherever urban() is not called.
+    if (.not. allocated(NoahmpIO%ah_urb2d)) allocate(NoahmpIO%ah_urb2d(XSTART:XEND,YSTART:YEND))
+    NoahmpIO%ah_urb2d = 0.0_kind_noahmp
+
     ! Input variables
     if ( .not. allocated (NoahmpIO%DZS)       ) allocate ( NoahmpIO%DZS        (1:NSOIL)                         ) ! thickness of soil layers [m]
     if ( .not. allocated (NoahmpIO%ZSOIL)     ) allocate ( NoahmpIO%ZSOIL      (1:NSOIL)                         ) ! depth to soil interfaces [m] 
     if ( .not. allocated (NoahmpIO%IVGTYP)    ) allocate ( NoahmpIO%IVGTYP     (XSTART:XEND,        YSTART:YEND) ) ! vegetation type
     if ( .not. allocated (NoahmpIO%ISLTYP)    ) allocate ( NoahmpIO%ISLTYP     (XSTART:XEND,        YSTART:YEND) ) ! soil type
-    if ( .not. allocated (NoahmpIO%SWDDIR)    ) allocate ( NoahmpIO%SWDDIR     (XSTART:XEND,        YSTART:YEND) ) ! solar down at surface [W m-2] for new urban solar panel
-    if ( .not. allocated (NoahmpIO%SWDDIF)    ) allocate ( NoahmpIO%SWDDIF     (XSTART:XEND,        YSTART:YEND) ) ! solar down at surface [W m-2] for new urban solar panel
     if ( .not. allocated (NoahmpIO%SNOWBL)    ) allocate ( NoahmpIO%SNOWBL     (XSTART:XEND,        YSTART:YEND) ) ! snow entering land model [mm] per time step
     if ( .not. allocated (NoahmpIO%RAINCV)    ) allocate ( NoahmpIO%RAINCV     (XSTART:XEND,        YSTART:YEND) ) ! convective precip forcing [mm]
     if ( .not. allocated (NoahmpIO%RAINNCV)   ) allocate ( NoahmpIO%RAINNCV    (XSTART:XEND,        YSTART:YEND) ) ! non-convective precip forcing [mm]
