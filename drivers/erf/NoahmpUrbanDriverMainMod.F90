@@ -283,11 +283,13 @@ contains
 ! blend below reads the rural value it overwrites.
 !==============================================================================
 
-  subroutine NoahmpUrbanDriverMain(NoahmpIO)
+  subroutine NoahmpUrbanDriverMain(NoahmpIO, sw_split_valid)
 
     implicit none
 
     type(NoahmpIO_type), intent(inout) :: NoahmpIO
+    ! Validity before the rural driver applies its own 70/30 fallback.
+    logical, optional, intent(in) :: sw_split_valid(NoahmpIO%xstart:,NoahmpIO%ystart:)
 
     integer :: I, J, K, IB
     integer :: ITS, ITE, JTS, JTE, KTS, NSOIL, NUMRAD
@@ -341,6 +343,7 @@ contains
     real(kind=kind_noahmp) :: Z0_URB_EFF, ZDC_URB, Z_EFF_U, UST_PREV, SH_PREV
     real(kind=kind_noahmp) :: Z0_RUR, CD_RUR, CD_URB, CD_EFF, ZNT_EFF
 
+    NoahmpIO%ah_urb2d = 0.0_kind_noahmp
     if ( NoahmpIO%SF_URBAN_PHYSICS /= 1 ) return
 
     ITS    = NoahmpIO%its ; ITE = NoahmpIO%ite
@@ -480,7 +483,13 @@ contains
         NoahmpIO%HRANG(I,J) = OMG_URB                                         ! hour angle [rad]
         ZNT_URB   = NoahmpIO%ZNT(I,J)
 
-        LSOLAR_URB = .false.
+        LSOLAR_URB = NoahmpIO%HAVE_SW_SPLIT == 1 .and. &
+                     NoahmpIO%SWDDIR(I,J) >= 0.0_kind_noahmp .and. NoahmpIO%SWDDIF(I,J) >= 0.0_kind_noahmp
+        if (present(sw_split_valid)) LSOLAR_URB = LSOLAR_URB .and. sw_split_valid(I,J)
+        if (LSOLAR_URB) then
+           SSGD_URB = NoahmpIO%SWDDIR(I,J)
+           SSGQ_URB = NoahmpIO%SWDDIF(I,J)
+        endif
 
         TR_URB = NoahmpIO%tr_urb2d(I,J)
         TB_URB = NoahmpIO%tb_urb2d(I,J)
@@ -539,8 +548,8 @@ contains
         ! Approximation: ERF does not run WRF's standalone SFCLAYREV before Noah-MP,
         ! so ZOL is estimated from the previous urban step's friction velocity and
         ! sensible heat flux (lagged, dry-buoyancy-only estimate). Both fields are
-        ! checkpointed in NoahmpWriteRestartMod/NoahmpReadRestartMod; on cold start
-        ! or legacy checkpoints without them, we fall back to neutral initialisation.
+        ! required in NoahmpWriteRestartMod/NoahmpReadRestartMod; only cold starts
+        ! fall back to neutral initialisation.
         if ( UTYPE_URB >= 1 .and. UTYPE_URB <= ICATE ) then
            Z0_URB_EFF = max(Z0C_TBL(UTYPE_URB) * URBAN_Z0C_SCALE, 1.0e-3_kind_noahmp)
            ZDC_URB    = ZDC_TBL(UTYPE_URB)
@@ -618,7 +627,7 @@ contains
               DRELG_URB, FLXHUMR_URB, FLXHUMB_URB, FLXHUMG_URB,                           &
               TVG_URB, TT_URB, XXXVG_URB, TVGL_URB, SMG_URB, CMCG_URB,                    &
               FLXHUMVG_URB, FLXHUMT_URB,                                                  &
-              LF_URB_S, Z0_URB, VEGFRAC)
+              LF_URB_S, Z0_URB, VEGFRAC, AH_APPLIED=NoahmpIO%ah_urb2d(I,J))
 
         FRC = NoahmpIO%frc_urb2d(I,J)
 

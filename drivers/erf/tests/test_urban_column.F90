@@ -124,6 +124,7 @@ program test_urban_column
                               R_TBL, RW_TBL, SVF_TBL,                        &
                               EPSR_TBL, EPSB_TBL, EPSG_TBL,                  &
                               ahoption, alhoption, groption, TREEOPTION,     &
+                              AH_TBL, ahdiuprf,                              &
                               IMP_SCHEME, distributed_aerodynamics_option,   &
                               URBAN_Z0HC_SCALE
 
@@ -164,6 +165,7 @@ program test_urban_column
 
   ! ---- forcing / state / output containers --------------------------------
   type :: urb_forcing
+     logical :: lsolar = .false.
      real(kind=kind_noahmp) :: TA, QA, UA, U1, V1
      real(kind=kind_noahmp) :: SSG, SSGD, SSGQ, LLG, RAIN, RHOO
      real(kind=kind_noahmp) :: ZA, DECLIN, COSZ, OMG, XLAT, DELT
@@ -185,7 +187,7 @@ program test_urban_column
   end type urb_state
 
   type :: urb_out
-     real(kind=kind_noahmp) :: TS, QS, SH, LH, LHK
+     real(kind=kind_noahmp) :: TS, QS, SH, LH, LHK, AH_URB2D
      real(kind=kind_noahmp) :: SW, ALB, LW, G, RN
      real(kind=kind_noahmp) :: PSIM, PSIH, GZ1OZ0
      real(kind=kind_noahmp) :: U10, V10, TH2, Q2, UST
@@ -244,6 +246,8 @@ program test_urban_column
      call run_momentum()
   case ("refheight")
      call run_refheight_pass()
+  case ("sw_split")
+     call run_sw_split()
   case ("ah_isolation")
      call run_ah_isolation()
   case ("sfclayrev")
@@ -260,6 +264,7 @@ program test_urban_column
      call run_refheight_pass()
      call run_ah_isolation()
      call run_sfclayrev_check()
+     call run_sw_split()
   case default
      write(0,'(A,A)') "  FAIL: unknown selector ", trim(which)
      nfail = nfail + 1
@@ -785,7 +790,7 @@ contains
     type(urb_state)   :: st0, st1
     type(urb_forcing) :: f
     type(urb_out)     :: o0, o1
-    real(kind=kind_noahmp) :: dsh, dlh, dlhk
+    real(kind=kind_noahmp) :: dsh, dlh, dlhk, ah_expected
     integer :: saved_ah, saved_alh
 
     write(*,'(/,A)') "=== AHOPTION=1 / ALHOPTION=0 single-call isolation (wet canyon) ==="
@@ -807,6 +812,13 @@ contains
     ahoption  = saved_ah
     alhoption = saved_alh
 
+    ! 05:00 local selects bin 5 in urban() (rounded local solar hour).
+    ah_expected = AH_TBL(UTYPE) * ahdiuprf(5)
+    call expect_bitwise(o0%AH_URB2D, 0.0_kind_noahmp, "AH disabled diagnostic is zero", UTYPE)
+    call expect_bitwise(o1%AH_URB2D, ah_expected, "applied AH includes exact diurnal profile", UTYPE)
+    call expect_close(o1%SH-o0%SH, o1%AH_URB2D, &
+                      32.0_kind_noahmp*epsilon(1.0_kind_noahmp)*max(1.0_kind_noahmp, abs(o1%SH)), &
+                      "AH_URB2D equals sensible heat increment", UTYPE)
     dsh  = o1%SH  - o0%SH
     dlh  = o1%LH  - o0%LH
     dlhk = o1%LHK - o0%LHK
@@ -816,6 +828,76 @@ contains
     call expect_close(dlh,  0.0_kind_noahmp, 1.0e-12_kind_noahmp, "ALHOPTION=0 keeps LH_URB exact", UTYPE)
     call expect_close(dlhk, 0.0_kind_noahmp, 1.0e-16_kind_noahmp, "ALHOPTION=0 keeps LH_KINEMATIC exact", UTYPE)
   end subroutine run_ah_isolation
+
+!===========================================================================
+! Identical total SW with clear/cloudy partitions must retain the supplied
+! components and produce different canyon absorption. The fallback and valid
+! nighttime zeros are separate cases (LSOLAR is an availability flag).
+!===========================================================================
+  subroutine run_sw_split()
+    type(urb_state) :: clear_st, cloudy_st, legacy_st, explicit_st
+    type(urb_forcing) :: clear_f, cloudy_f, legacy_f, explicit_f
+    type(urb_out) :: clear_o, cloudy_o, legacy_o, explicit_o
+    real(kind=kind_noahmp) :: direct, diffuse
+    integer :: utype
+
+    do utype = 1, 3
+       call cold_start(clear_st, utype)
+       cloudy_st = clear_st
+       legacy_st = clear_st
+       explicit_st = clear_st
+       call make_forcing(36000.0_kind_noahmp, 30.0_kind_noahmp, clear_f)
+       clear_f%lsolar = .true.
+       clear_f%SSGD = 0.9_kind_noahmp * clear_f%SSG
+       clear_f%SSGQ = clear_f%SSG - clear_f%SSGD
+       cloudy_f = clear_f
+       cloudy_f%SSGD = 0.1_kind_noahmp * cloudy_f%SSG
+       cloudy_f%SSGQ = cloudy_f%SSG - cloudy_f%SSGD
+       direct = clear_f%SSGD
+       diffuse = clear_f%SSGQ
+       call step_urban(clear_st, clear_f, clear_o, utype)
+       call expect_bitwise(clear_f%SSGD, direct, "clear SWDIR preserved", utype)
+       call expect_bitwise(clear_f%SSGQ, diffuse, "clear SWDIF preserved", utype)
+       direct = cloudy_f%SSGD
+       diffuse = cloudy_f%SSGQ
+       call step_urban(cloudy_st, cloudy_f, cloudy_o, utype)
+       call expect_bitwise(cloudy_f%SSGD, direct, "cloudy SWDIR preserved", utype)
+       call expect_bitwise(cloudy_f%SSGQ, diffuse, "cloudy SWDIF preserved", utype)
+       call expect_close(clear_f%SSGD+clear_f%SSGQ, clear_f%SSG, &
+                         epsilon(1.0_kind_noahmp)*clear_f%SSG, "clear SW conservation", utype)
+       call expect_close(cloudy_f%SSGD+cloudy_f%SSGQ, cloudy_f%SSG, &
+                         epsilon(1.0_kind_noahmp)*cloudy_f%SSG, "cloudy SW conservation", utype)
+       call expect_true(all_finite(clear_o) .and. all_finite(cloudy_o), "finite split outputs", utype)
+       call expect_gt(abs(clear_o%SW-cloudy_o%SW), 1.0e-3_kind_noahmp, &
+                      "direct fraction changes canyon SW absorption", utype)
+
+       ! Legacy urban() uses SRATIO=0.75, regardless of the driver's 80/20 guess.
+       call make_forcing(36000.0_kind_noahmp, 30.0_kind_noahmp, legacy_f)
+       legacy_f%SSGD = -1.0_kind_noahmp
+       legacy_f%SSGQ = -1.0_kind_noahmp
+       explicit_f = legacy_f
+       explicit_f%lsolar = .true.
+       explicit_f%SSGD = 0.75_kind_noahmp * explicit_f%SSG
+       explicit_f%SSGQ = explicit_f%SSG - explicit_f%SSGD
+       call step_urban(legacy_st, legacy_f, legacy_o, utype)
+       call step_urban(explicit_st, explicit_f, explicit_o, utype)
+       call expect_bitwise(legacy_f%SSGD, explicit_f%SSGD, "legacy direct fallback", utype)
+       call expect_bitwise(legacy_f%SSGQ, explicit_f%SSGQ, "legacy diffuse fallback", utype)
+       call expect_bitwise(legacy_o%SW, explicit_o%SW, "legacy SW unchanged", utype)
+       call expect_bitwise(legacy_o%SH, explicit_o%SH, "legacy SH unchanged", utype)
+       call expect_bitwise(legacy_st%TG, explicit_st%TG, "legacy road state unchanged", utype)
+
+       call cold_start(clear_st, utype)
+       call make_forcing(0.0_kind_noahmp, 30.0_kind_noahmp, clear_f)
+       clear_f%lsolar = .true.
+       clear_f%SSG = 0.0_kind_noahmp
+       clear_f%SSGD = 0.0_kind_noahmp
+       clear_f%SSGQ = 0.0_kind_noahmp
+       call step_urban(clear_st, clear_f, clear_o, utype)
+       call expect_bitwise(clear_f%SSGD+clear_f%SSGQ, 0.0_kind_noahmp, "nighttime SW split", utype)
+       call expect_bitwise(clear_o%SW, 0.0_kind_noahmp, "nighttime absorbed SW", utype)
+    enddo
+  end subroutine run_sw_split
 
 !===========================================================================
 ! WRF v4.5.1/v4.5.2 SFCLAYREV (IZ0TLND=0) CHS/CHS2 and psih verification
@@ -920,7 +1002,7 @@ contains
     f%COSZ = sin(fai)*sin(f%DECLIN) + cos(fai)*cos(f%DECLIN)*cos(f%OMG)
 
     f%SSG  = max(0.0_kind_noahmp, 1000.0_kind_noahmp*f%COSZ)   ! [W/m2]
-    f%SSGD = 0.75_kind_noahmp*f%SSG                            ! overwritten inside urban()
+    f%SSGD = 0.75_kind_noahmp*f%SSG                            ! fallback when LSOLAR is false
     f%SSGQ = f%SSG - f%SSGD
 
     ! air temperature: 293 K mean, +/-6 K, warmest at 15:00 local
@@ -1034,7 +1116,7 @@ contains
     real(kind=kind_noahmp), parameter :: Z0_URB   = 0.0_kind_noahmp
     real(kind=kind_noahmp), parameter :: VEGFRAC  = 0.0_kind_noahmp
 
-    call urban(.false.,                                                        & ! LSOLAR
+    call urban(f%lsolar,                                                        & ! LSOLAR
                NL, NL, NL,                                                     & ! num_{roof,wall,road}_layers
                DZR, DZB, DZG,                                                  &
                utype, f%TA, f%QA, f%UA, f%U1, f%V1, f%SSG, f%SSGD, f%SSGQ,     &
@@ -1056,7 +1138,7 @@ contains
                st%FLXHUMR, st%FLXHUMB, st%FLXHUMG,                             &
                st%TVG, st%TT, st%XXXVG, st%TVGL, st%SMG, st%CMCG,              &
                st%FLXHUMVG, st%FLXHUMT,                                        &
-               LF_URB_S, Z0_URB, VEGFRAC)
+               LF_URB_S, Z0_URB, VEGFRAC, AH_APPLIED=o%AH_URB2D)
   end subroutine step_urban
 
 !===========================================================================

@@ -69,7 +69,7 @@ Test console output:
 
 **Tier 2b — SLUCM single-column physics (shipped `URBPARM.TBL`, no NetCDF)**
 
-`test_urban_column` is the only test that actually *runs* `module_sf_urban::urban`.
+`test_urban_column` drives `module_sf_urban::urban` directly; `io_restart_step` also runs it through the coupled driver.
 It calls it directly — no `NoahmpIO` block, no rural column — over a synthetic
 diurnal cycle (48 h at `DELT = 60 s`, mid-latitude summer, a daily rain event so
 the SLUCM hydrology and hence `LH` are exercised) and pins the identities
@@ -83,6 +83,8 @@ directory**, so the `URBAN_INPUTS` staging flag in `CMakeLists.txt` copies it in
 | `urban_column_mutation` | negative control — re-runs the same drive with `G` sign-flipped into the checker and **requires the closure asserts to fire** (2878/2880 steps; the two that escape are the daily `G` zero-crossings). Worst seeded residual 5.7e2 W/m², four orders of magnitude above the honest one. |
 | `urban_column_frc` | §8.8 `frc ∈ {0, .25, .5, .75, 1}`. First proves the premise: with `mh_urb = 0` the NUDAPT block is skipped, `frc_urb` never reaches the physics, and the urban column is **bit-identical** across `frc`. Then asserts all 13 blended quantities are linear in `frc` (worst error 1.5e-16) and that `frc = 1` reproduces the pure-urban column bitwise. Also asserts the two blends that are **not** linear by construction — `u* = sqrt(|τ|/ρ)` and the radiative `TSK` (a quartic inversion of the linear `RL_UP_TOT`). |
 | `urban_column_momentum` | §8.7 / §4's first blocker, covered nowhere else. `\|τ_urb\| = ρ·UST_URB²`, the componentwise `τ` blend, the sign convention (stress opposes the wind), and that at `frc = 1` the `u*` ERF recovers via `sqrt(\|τ\|/ρ)` equals `UST_URB` (agreement 2.8e-17). |
+| `urban_column_sw_split` | Supplied direct/diffuse conservation and preservation, clear/cloudy sensitivity at fixed total SW, valid nighttime zeros and unchanged legacy fallback |
+| `urban_column_ah_isolation` | Applied AH equals the table value times its diurnal profile and the added sensible heat; disabled AH is zero |
 | `urban_column_refheight` | §7.2 PASS half: `urban()` runs at `ZA = 46.9 m` and just above the guard threshold, and the measured `ZR`/`ZDC`/`Z0C`/threshold table for all three urban types is printed (5.9845 / 8.0512 / 10.1554 m — the plan's 5.98 / 8.05 / 10.16). |
 | `urban_column_zaguard` | §7.2 ABORT half: `urban()` must `FATAL_ERROR` when `ZA <= ZDC + Z0C + 2` (`module_sf_urban.F90:989`). Detected by OUTPUT, not exit code, as the other expected-abort cases here are. |
 
@@ -100,13 +102,14 @@ synthetic fixture.
 | Test | Interface | What it guards |
 |------|-----------|----------------|
 | `io_readland` | Fortran | `ReadLandHeader`/`ReadLandMain`: header globals (`xsglobal`/offsets), and exact recovery of per-cell fields (`XLAT`, `TERRAIN`, `TMN`, `TSK`, `IVGTYP`, `ISLTYP`, soil `TSLB`/`SMOIS`) written to the fixture |
-| `io_writeland` | Fortran | `NoahmpWriteLand`: reopens the produced `lnd*/Level_0.nc` and checks dims + written `TERRAIN`/`TSK`/`HFX`/`TSLB` values |
+| `io_writeland` | Fortran | Land dimensions and representative rural fields; all 20 urban outputs including facet/canyon state, three storage profiles and applied AH with units; absence of all urban outputs when SLUCM is off |
 | `io_restart_roundtrip` | Fortran | `WriteRestart`→`ReadRestart` **bit-exact** round trip over the full prognostic state, plus the checkpoint precision (`NF90_DOUBLE`/`REAL`) and `NSOIL`/`NSNOW`/`ISNOWXY` metadata contract |
 | `io_restart_mismatch` | Fortran | restart layer-geometry guard aborts on an `NSOIL` mismatch (WILL_FAIL) |
-| `io_restart_urban_roundtrip` | Fortran | the SLUCM checkpoint set of `dev/plan-slucm-coupling.md` §8.10 — 23 urban fields bit-exact through write→zero→read at `GROPTION = 0`, with `CMCR_URB2D`/`SMR_URB3D` asserted **absent** from the file. This matters more than an ordinary restart test: `urban_var_init` re-seeds most urban state *unconditionally* (only part of it is inside its own `IF (.not.restart)` guard), so anything the writer omits is silently **cold-started** rather than loudly missing |
-| `io_restart_urban_greenroof` | Fortran | `GROPTION = 1` adds `CMCR/TGR_URB2D` + `TGRL/SMR_URB3D`: all 27 present and bit-exact |
+| `io_restart_urban_roundtrip` | Fortran | All 32 required SLUCM state/diagnostic fields round-trip bit-exactly, including LH/RN/G/TS/TH2/Q2/AH; green-roof fields are absent and not required with `GROPTION = 0` |
+| `io_restart_urban_greenroof` | Fortran | `GROPTION = 1` adds CMCR/TGR, TGRL/SMR and CMGR/CHGR exchange coefficients: all 38 fields round-trip bit-exactly |
 | `io_restart_urban_gate` | Fortran | with `SF_URBAN_PHYSICS = 0` **and the urban arrays allocated**, no urban varid and no `SF_URBAN_PHYSICS` attribute may appear — a non-urban checkpoint keeps exactly the contents it had before urban restart I/O existed |
-| `io_restart_urban_legacy` | Fortran | reading a pre-urban checkpoint with the urban tile **on** must warn per missing field and continue from cold urban state, never abort |
+| `io_restart_urban_legacy` | Fortran | A pre-urban checkpoint with SLUCM enabled must abort on missing TR_URB2D through the host fatal handler |
+| `io_restart_urban_missing*` | Fortran | Rename one required field in a complete file: reject missing 2D state, 3D storage, diagnostic, green-roof storage or green-roof exchange state, matching the exact missing-variable error |
 | `io_driver` | Fortran | full cold-init chain (`ReadNamelist`→`ReadLandHeader`→`VarInitDefault`→`ReadTable`→`ReadLandMain`→`InitMain`) then `NoahmpDriverMain` over two steps; asserts finite, physical surface state **and** that the driver is not a no-op (`TSK` differs from the cold-init snapshot — otherwise the plausibility checks pass on the read-in values alone) |
 | `io_driver_cpp` | C++ + Fortran | same full step through the **public C++ API in ERF's exact call order** (`ERF_NOAHMP_Init.cpp` / `ERF_NOAHMP_Advance.cpp`), incl. `WriteLand(0)`; plus the not-a-no-op `TSK` delta and a **C++↔Fortran index-agreement** check (asymmetric pattern written via the C++ views is read back through Fortran accessors at the same `(i,j)`/`(i,k,j)`, catching a transposed/offset map invisible when all access goes through one side) |
 | `io_abort_check_ok` | Fortran | `NoahmpFatalMod::check_nc` returns on `NF90_NOERR` |
@@ -150,3 +153,10 @@ install (`nc-config --has-parallel4` = yes), as `tests/NOAH-MP/build.sh` does.
   **pointer** components on the Fortran side, normally wired by
   `ScalarInitDefault`. The pure-Fortran `fortran_alloc` test therefore
   `allocate`s the ones `NoahmpIOVarInitDefault` touches before use.
+
+The `io_restart_step` scenario `urban_split` exercises supplied shortwave through
+both drivers, including nighttime zeros and invalid-input fallback, with applied
+AH enabled and a zero-fraction tile. Both urban scenarios compare all nine
+instantaneous flux/near-surface diagnostics immediately after reload, before the
+next step can overwrite them. These additions require Banbury runtime validation;
+source/code-generation checks alone do not establish numerical acceptance.

@@ -382,9 +382,12 @@ use NoahmpUrbanShimMod, only : wrf_message, wrf_error_fatal, piconst
                     CMCR,TGR,TGRL,SMR,CMGR_URB,CHGR_URB,jmonth,       & ! H
                     DRELR,DRELB,DRELG,FLXHUMR,FLXHUMB,FLXHUMG,        &
 	                 TVG,TT,XXXVG,TVGL,SMG,CMCG,FLXHUMVG,FLXHUMT,      & ! H (add in urban-nbs)
-                    lf_urb_s, z0_urb, vegfrac_in                      & ! I (distributed aerodynamics)
+                    lf_urb_s, z0_urb, vegfrac_in,                     & ! I (distributed aerodynamics)
+                    AH_APPLIED                                      & ! O (optional, W/m2 of urban tile)
                     )
    IMPLICIT NONE
+
+   REAL, OPTIONAL, INTENT(OUT) :: AH_APPLIED ! exact AH added to FLXTH, after diurnal scaling
 
    REAL, PARAMETER    :: CP=0.24          ! heat capacity of dry air  [cgs unit]  ! cal/g/c
    REAL, PARAMETER    :: EL=583.          ! latent heat of vaporization [cgs unit]  ! cal/g
@@ -960,6 +963,10 @@ use NoahmpUrbanShimMod, only : wrf_message, wrf_error_fatal, piconst
 
 ! Miao, 2007/01/17, cal. ah
    if(ahoption==1) AH=AH*ahdiuprf(tloc)
+   if (present(AH_APPLIED)) then
+      AH_APPLIED = 0.0
+      if (ahoption==1) AH_APPLIED = AH
+   endif
 
 ! Yang, 2014/10/08, cal. alh
    Kalh=0
@@ -1007,8 +1014,6 @@ use NoahmpUrbanShimMod, only : wrf_message, wrf_error_fatal, piconst
      SSGD = SRATIO*SSG
      SSGQ = SSG - SSGD
    ENDIF
-   SSGD = SRATIO*SSG   ! No radiation scheme has SSGD and SSGQ.
-   SSGQ = SSG - SSGD
 
    W=2.*1.*HGT
    VFGS=SVF

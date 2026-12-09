@@ -85,7 +85,7 @@ endfunction()
 
 # Tier 1 -- coupling machinery (no external data).
 noahmp_add_cxx_test(test_array_view)
-noahmp_add_cxx_test(test_abi_guard)
+noahmp_add_cxx_test(test_abi_guard WITH_SUPPORT)
 noahmp_add_cxx_test(test_fatal_handler)
 noahmp_add_cxx_test(test_lifecycle   WITH_SUPPORT)
 noahmp_add_cxx_test(test_sharing     WITH_SUPPORT)
@@ -146,6 +146,7 @@ add_test(NAME urban_column_frc       COMMAND test_urban_column frc)
 add_test(NAME urban_column_momentum  COMMAND test_urban_column momentum)
 add_test(NAME urban_column_refheight    COMMAND test_urban_column refheight)
 add_test(NAME urban_column_ah_isolation COMMAND test_urban_column ah_isolation)
+add_test(NAME urban_column_sw_split COMMAND test_urban_column sw_split)
 add_test(NAME urban_column_sfclayrev    COMMAND test_urban_column sfclayrev)
 # The ZA <= ZDC+Z0C+2 guard (module_sf_urban.F90:989) must terminate the run.
 # wrf_error_fatal uses `error stop`, so detect by OUTPUT rather than exit code,
@@ -230,21 +231,29 @@ add_test(NAME io_driver COMMAND test_io_driver)
 noahmp_add_io_test(test_io_restart_step)
 add_test(NAME io_restart_step COMMAND test_io_restart_step all)
 
-# Urban (SLUCM) checkpoint set. urban_var_init writes most urban state
-# UNCONDITIONALLY -- only part of it sits inside its `IF (.not.restart)` guard --
-# so anything the writer omits is silently cold-started on restart rather than
-# loudly missing. These cases pin the whole set: a bit-exact round trip at
-# GROPTION = 0 and at GROPTION = 1 (green roof adds four more fields), the
-# SF_URBAN_PHYSICS = 0 gate (no urban varid, and no urban attribute, may appear
-# in a non-urban checkpoint even with the arrays allocated), and reading a
-# legacy pre-urban checkpoint with urban physics on, which must warn per field
-# and continue rather than abort. Sets `groption` directly, so no URBPARM.TBL.
-noahmp_add_io_test(test_io_restart_urban)
+# Active urban state and diagnostics must round-trip or fail closed. Green-roof
+# requirements track GROPTION. The fatal handler avoids signal-only test exits.
+noahmp_add_io_test(test_io_restart_urban test_abort_handler.cpp)
 add_test(NAME io_restart_urban_roundtrip COMMAND test_io_restart_urban roundtrip)
 add_test(NAME io_restart_urban_greenroof COMMAND test_io_restart_urban greenroof)
 add_test(NAME io_restart_urban_gate      COMMAND test_io_restart_urban gate)
 add_test(NAME io_restart_urban_legacy    COMMAND test_io_restart_urban legacy)
+add_test(NAME io_restart_urban_legacy_nonstrict COMMAND test_io_restart_urban legacy_nonstrict)
 add_test(NAME io_restart_urban_qc        COMMAND test_io_restart_urban qc_preserve)
+foreach(selector missing missing3d missing_diag missing_gr missing_gr_coeff missing_albsoil)
+    add_test(NAME io_restart_urban_${selector} COMMAND test_io_restart_urban ${selector})
+endforeach()
+foreach(pair "legacy;TR_URB2D" "missing;TR_URB2D" "missing3d;TRL_URB3D"
+             "missing_diag;LH_URB2D" "missing_gr;SMR_URB3D" "missing_gr_coeff;CMGR_SFCDIF"
+             "missing_albsoil;ALBSOILDIRXY")
+    list(GET pair 0 selector)
+    list(GET pair 1 field)
+    set_tests_properties(io_restart_urban_${selector} PROPERTIES
+        ENVIRONMENT "GFORTRAN_UNBUFFERED_ALL=y"
+        PASS_REGULAR_EXPRESSION "missing required var +${field}"
+        FAIL_REGULAR_EXPRESSION "did NOT abort"
+        TIMEOUT 30)
+endforeach()
 
 # Same full step driven through the PUBLIC C++ API in ERF's exact call order.
 # C++ main linking the library + Fortran I/O support lib.
@@ -279,7 +288,7 @@ set_tests_properties(io_abort_direct PROPERTIES
 set(NOAHMP_CONFIG_INPUT_TESTS config_smoke io_driver io_driver_cpp io_restart_step)
 set(NOAHMP_URBAN_INPUT_TESTS  urban_column_closure urban_column_mutation
                               urban_column_frc urban_column_momentum
-                              urban_column_refheight urban_column_ah_isolation
+                              urban_column_refheight urban_column_ah_isolation urban_column_sw_split
                               urban_column_sfclayrev urban_column_zaguard
                               urban_column_z0hcguard io_restart_step
                               io_restart_urban_qc)

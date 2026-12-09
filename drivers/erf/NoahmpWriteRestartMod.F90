@@ -79,6 +79,8 @@ module NoahmpWriteRestartMod
                              id_cmc_sfcdif, id_chc_sfcdif, &
                              id_flxhumr_urb, id_flxhumb_urb, id_flxhumg_urb, &    ! surface hydrology memory
                              id_drelr_urb, id_drelb_urb, id_drelg_urb, &
+                             id_lh_urb, id_rn_urb, id_g_urb, id_ts_urb, id_th2_urb, id_q2_urb, id_ah_urb, &
+                             id_cmgr_sfcdif, id_chgr_sfcdif, &
                              id_ust_urb, id_sh_urb, &                             ! lagged SFCLAYREV CHS/CHS2 inputs
                              id_cmcr_urb, id_tgr_urb, id_tgrl_urb, id_smr_urb     ! green roof (GROPTION == 1)
 
@@ -146,8 +148,8 @@ contains
          call check_nc(nf90_put_att(ncid, NF90_GLOBAL, "NSNOW", NoahmpIO%NSNOW), "put_att NSNOW")
          ! Which urban scheme produced this file. Written only when one is
          ! active, so a SF_URBAN_PHYSICS = 0 run's file keeps exactly the
-         ! attribute set it had before urban restart I/O existed. The reader uses
-         ! it to explain a missing urban set rather than to gate anything, and
+         ! attribute set it had before urban restart I/O existed. This records
+         ! the producing scheme for checkpoint inspection, and
          ! treats an absent attribute as 0.
          if (NoahmpIO%SF_URBAN_PHYSICS /= 0) &
             call check_nc(nf90_put_att(ncid, NF90_GLOBAL, "SF_URBAN_PHYSICS", NoahmpIO%SF_URBAN_PHYSICS), &
@@ -371,11 +373,20 @@ contains
             ! compute_sfclayrev_chs_chs2 for CHS/CHS2 and TS/TH2 diagnostics.
             call check_nc(nf90_def_var(ncid, "UST_URB2D",     rtype, (/nx, ny/), id_ust_urb),     "def_var UST_URB2D")
             call check_nc(nf90_def_var(ncid, "SH_URB2D",      rtype, (/nx, ny/), id_sh_urb),      "def_var SH_URB2D")
+            call check_nc(nf90_def_var(ncid, "AH_URB2D", rtype, (/nx, ny/), id_ah_urb), "def_var AH_URB2D")
+            call check_nc(nf90_def_var(ncid, "Q2_URB2D", rtype, (/nx, ny/), id_q2_urb), "def_var Q2_URB2D")
+            call check_nc(nf90_def_var(ncid, "TH2_URB2D", rtype, (/nx, ny/), id_th2_urb), "def_var TH2_URB2D")
+            call check_nc(nf90_def_var(ncid, "TS_URB2D", rtype, (/nx, ny/), id_ts_urb), "def_var TS_URB2D")
+            call check_nc(nf90_def_var(ncid, "G_URB2D", rtype, (/nx, ny/), id_g_urb), "def_var G_URB2D")
+            call check_nc(nf90_def_var(ncid, "RN_URB2D", rtype, (/nx, ny/), id_rn_urb), "def_var RN_URB2D")
+            call check_nc(nf90_def_var(ncid, "LH_URB2D", rtype, (/nx, ny/), id_lh_urb), "def_var LH_URB2D")
          end if
 
          ! --- urban green roof (GROPTION == 1 only) ------------------------
          if (do_urban_gr) then
             call check_nc(nf90_def_var(ncid, "CMCR_URB2D", rtype, (/nx, ny/),          id_cmcr_urb), "def_var CMCR_URB2D")
+            call check_nc(nf90_def_var(ncid, "CHGR_SFCDIF", rtype, (/nx, ny/), id_chgr_sfcdif), "def_var CHGR_SFCDIF")
+            call check_nc(nf90_def_var(ncid, "CMGR_SFCDIF", rtype, (/nx, ny/), id_cmgr_sfcdif), "def_var CMGR_SFCDIF")
             call check_nc(nf90_def_var(ncid, "TGR_URB2D",  rtype, (/nx, ny/),          id_tgr_urb),  "def_var TGR_URB2D")
             call check_nc(nf90_def_var(ncid, "TGRL_URB3D", rtype, (/nx, nsoil_d, ny/), id_tgrl_urb), "def_var TGRL_URB3D")
             call check_nc(nf90_def_var(ncid, "SMR_URB3D",  rtype, (/nx, nsoil_d, ny/), id_smr_urb),  "def_var SMR_URB3D")
@@ -538,10 +549,21 @@ contains
          call check_nc(nf90_put_var(ncid, id_drelg_urb,   NoahmpIO%drelg_urb2d,   start=start, count=count), "put_var DRELG_URB2D")
          call check_nc(nf90_put_var(ncid, id_ust_urb,     NoahmpIO%ust_urb2d,     start=start, count=count), "put_var UST_URB2D")
          call check_nc(nf90_put_var(ncid, id_sh_urb,      NoahmpIO%sh_urb2d,      start=start, count=count), "put_var SH_URB2D")
+         call check_nc(nf90_put_var(ncid, id_ah_urb, NoahmpIO%ah_urb2d, start=start, count=count), "put_var AH_URB2D")
+         call check_nc(nf90_put_var(ncid, id_q2_urb, NoahmpIO%q2_urb2d, start=start, count=count), "put_var Q2_URB2D")
+         call check_nc(nf90_put_var(ncid, id_th2_urb, NoahmpIO%th2_urb2d, start=start, count=count), "put_var TH2_URB2D")
+         call check_nc(nf90_put_var(ncid, id_ts_urb, NoahmpIO%ts_urb2d, start=start, count=count), "put_var TS_URB2D")
+         call check_nc(nf90_put_var(ncid, id_g_urb, NoahmpIO%g_urb2d, start=start, count=count), "put_var G_URB2D")
+         call check_nc(nf90_put_var(ncid, id_rn_urb, NoahmpIO%rn_urb2d, start=start, count=count), "put_var RN_URB2D")
+         call check_nc(nf90_put_var(ncid, id_lh_urb, NoahmpIO%lh_urb2d, start=start, count=count), "put_var LH_URB2D")
       end if
 
       if (do_urban_gr) then
          call check_nc(nf90_put_var(ncid, id_cmcr_urb, NoahmpIO%cmcr_urb2d, start=start, count=count), "put_var CMCR_URB2D")
+         call check_nc(nf90_put_var(ncid, id_chgr_sfcdif, NoahmpIO%chgr_sfcdif, &
+                       start=start, count=count), "put_var CHGR_SFCDIF")
+         call check_nc(nf90_put_var(ncid, id_cmgr_sfcdif, NoahmpIO%cmgr_sfcdif, &
+                       start=start, count=count), "put_var CMGR_SFCDIF")
          call check_nc(nf90_put_var(ncid, id_tgr_urb,  NoahmpIO%tgr_urb2d,  start=start, count=count), "put_var TGR_URB2D")
          call check_nc(nf90_put_var(ncid, id_tgrl_urb, NoahmpIO%tgrl_urb3d, start=(/start(1),1,start(2)/), count=(/count(1),NoahmpIO%NSOIL,count(2)/)), "put_var TGRL_URB3D")
          call check_nc(nf90_put_var(ncid, id_smr_urb,  NoahmpIO%smr_urb3d,  start=(/start(1),1,start(2)/), count=(/count(1),NoahmpIO%NSOIL,count(2)/)), "put_var SMR_URB3D")
