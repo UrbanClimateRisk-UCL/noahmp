@@ -34,7 +34,7 @@ module NoahmpReadRestartMod
    ! GROPTION comes from URBPARM.TBL via urban_param_init, which NoahmpUrbanInit
    ! has already run by the time any restart is read. Only referenced inside the
    ! SF_URBAN_PHYSICS == 1 branch below.
-   use module_sf_urban, only : groption
+   use module_sf_urban, only : groption, TREEOPTION
 
    implicit none
 
@@ -62,7 +62,7 @@ contains
       integer :: ierr, start(2), count(2)
       integer :: file_nsoil, file_nsnow
       integer :: nmiss
-      logical :: do_urban, do_urban_gr
+      logical :: do_urban, do_urban_gr, do_urban_nbs
       character(len=1)   :: lev_str
       character(len=512) :: filename
 
@@ -101,6 +101,8 @@ contains
       do_urban    = (NoahmpIO%SF_URBAN_PHYSICS == 1) .and. allocated(NoahmpIO%tr_urb2d)
       do_urban_gr = .false.
       if (do_urban) do_urban_gr = (groption == 1) .and. allocated(NoahmpIO%cmcr_urb2d)
+      do_urban_nbs = .false.
+      if (do_urban) do_urban_nbs = (TREEOPTION == 1) .and. allocated(NoahmpIO%tvg_urb2d)
 
       ! --- soil
       call get3d(ncid, "TSLB",  NoahmpIO%TSLB,  start, count, NoahmpIO%NSOIL, .true.)
@@ -284,6 +286,24 @@ contains
             call get2d(ncid, "TGR_URB2D",  NoahmpIO%tgr_urb2d,  start, count, .false., nmiss)
             call get3d(ncid, "TGRL_URB3D", NoahmpIO%tgrl_urb3d, start, count, NoahmpIO%NSOIL, .false., nmiss)
             call get3d(ncid, "SMR_URB3D",  NoahmpIO%smr_urb3d,  start, count, NoahmpIO%NSOIL, .false., nmiss)
+            call get2d(ncid, "CMGR_SFCDIF", NoahmpIO%cmgr_sfcdif, start, count, .false., nmiss)
+            call get2d(ncid, "CHGR_SFCDIF", NoahmpIO%chgr_sfcdif, start, count, .false., nmiss)
+         end if
+
+         ! In-canyon trees and vegetated ground: prognostic only under
+         ! TREEOPTION = 1, and only written then. Optional like the rest of the
+         ! urban set: a checkpoint from a TREEOPTION = 0 run (e.g. a shared
+         ! spin-up branched into tree scenarios) restarts with the tree state
+         ! cold-seeded by urban_var_init, and the warning below says so.
+         if (do_urban_nbs) then
+            call get2d(ncid, "TVG_URB2D",      NoahmpIO%tvg_urb2d,      start, count, .false., nmiss)
+            call get2d(ncid, "TT_URB2D",       NoahmpIO%tt_urb2d,       start, count, .false., nmiss)
+            call get2d(ncid, "XXXVG_URB2D",    NoahmpIO%xxxvg_urb2d,    start, count, .false., nmiss)
+            call get2d(ncid, "CMCG_URB2D",     NoahmpIO%cmcg_urb2d,     start, count, .false., nmiss)
+            call get2d(ncid, "FLXHUMVG_URB2D", NoahmpIO%flxhumvg_urb2d, start, count, .false., nmiss)
+            call get2d(ncid, "FLXHUMT_URB2D",  NoahmpIO%flxhumt_urb2d,  start, count, .false., nmiss)
+            call get3d(ncid, "TVGL_URB3D", NoahmpIO%tvgl_urb3d, start, count, NoahmpIO%NSOIL, .false., nmiss)
+            call get3d(ncid, "SMG_URB3D",  NoahmpIO%smg_urb3d,  start, count, NoahmpIO%NSOIL, .false., nmiss)
          end if
 
          if (nmiss > 0 .and. .not. urban_missing_warned) then

@@ -754,6 +754,19 @@ contains
     NoahmpIO%frc_urb2d = 0.0_kind_noahmp
     NoahmpIO%th2_urb2d = undefined_real
     NoahmpIO%q2_urb2d  = undefined_real
+    ! Urban NbS state and diagnostics (TREEOPTION = 1) are likewise unconditionally
+    ! allocated; they stay at this sentinel unless SLUCM runs with TREEOPTION = 1
+    ! (urban_var_init seeds the state, NoahmpUrbanDriverMain fills the diagnostics).
+    NoahmpIO%tvg_urb2d      = undefined_real
+    NoahmpIO%tt_urb2d       = undefined_real
+    NoahmpIO%xxxvg_urb2d    = undefined_real
+    NoahmpIO%cmcg_urb2d     = undefined_real
+    NoahmpIO%flxhumvg_urb2d = undefined_real
+    NoahmpIO%flxhumt_urb2d  = undefined_real
+    NoahmpIO%tvgl_urb3d     = undefined_real
+    NoahmpIO%smg_urb3d      = undefined_real
+    NoahmpIO%et_tree_urb2d  = undefined_real
+    NoahmpIO%et_vg_urb2d    = undefined_real
 
     ! urban model 
     if ( NoahmpIO%SF_URBAN_PHYSICS > 0 ) then
@@ -825,6 +838,16 @@ contains
           NoahmpIO%flxhumr_urb2d = undefined_real_neg
           NoahmpIO%flxhumb_urb2d = undefined_real_neg
           NoahmpIO%flxhumg_urb2d = undefined_real_neg
+          NoahmpIO%tvg_urb2d      = undefined_real_neg
+          NoahmpIO%tt_urb2d       = undefined_real_neg
+          NoahmpIO%xxxvg_urb2d    = undefined_real_neg
+          NoahmpIO%cmcg_urb2d     = undefined_real_neg
+          NoahmpIO%flxhumvg_urb2d = undefined_real_neg
+          NoahmpIO%flxhumt_urb2d  = undefined_real_neg
+          NoahmpIO%tvgl_urb3d     = undefined_real_neg
+          NoahmpIO%smg_urb3d      = undefined_real_neg
+          NoahmpIO%et_tree_urb2d  = undefined_real_neg
+          NoahmpIO%et_vg_urb2d    = undefined_real_neg
           NoahmpIO%chs           = 1.0e-4
           NoahmpIO%chs2          = 1.0e-4
           NoahmpIO%cqs2          = 1.0e-4

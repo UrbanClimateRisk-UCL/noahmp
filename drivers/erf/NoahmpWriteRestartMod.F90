@@ -21,7 +21,7 @@ module NoahmpWriteRestartMod
    ! NoahmpInitMain). It gates the green-roof prognostics below; it is read only
    ! inside the SF_URBAN_PHYSICS == 1 branch, which is exactly when
    ! urban_param_init has run.
-   use module_sf_urban, only : groption
+   use module_sf_urban, only : groption, TREEOPTION
 
    implicit none
 
@@ -80,7 +80,10 @@ module NoahmpWriteRestartMod
                              id_flxhumr_urb, id_flxhumb_urb, id_flxhumg_urb, &    ! surface hydrology memory
                              id_drelr_urb, id_drelb_urb, id_drelg_urb, &
                              id_ust_urb, id_sh_urb, &                             ! lagged SFCLAYREV CHS/CHS2 inputs
-                             id_cmcr_urb, id_tgr_urb, id_tgrl_urb, id_smr_urb     ! green roof (GROPTION == 1)
+                             id_cmcr_urb, id_tgr_urb, id_tgrl_urb, id_smr_urb, &  ! green roof (GROPTION == 1)
+                             id_cmgr_sfcdif, id_chgr_sfcdif, &
+                             id_tvg_urb, id_tt_urb, id_xxxvg_urb, id_cmcg_urb, &  ! in-canyon NbS (TREEOPTION == 1)
+                             id_flxhumvg_urb, id_flxhumt_urb, id_tvgl_urb, id_smg_urb
 
 contains
 
@@ -98,7 +101,7 @@ contains
       character(len=1)   :: lev_str
       character(len=512) :: filename
       logical :: ex
-      logical :: do_urban, do_urban_gr
+      logical :: do_urban, do_urban_gr, do_urban_nbs
 
       ! Match the NetCDF real type to the in-memory kind for a bit-exact round-trip.
       rtype = NF90_REAL
@@ -116,6 +119,9 @@ contains
       ! is on -- that is when urban_param_init has filled it.
       do_urban_gr = .false.
       if (do_urban) do_urban_gr = (groption == 1) .and. allocated(NoahmpIO%cmcr_urb2d)
+      ! In-canyon trees and vegetated ground: same reasoning, under TREEOPTION = 1.
+      do_urban_nbs = .false.
+      if (do_urban) do_urban_nbs = (TREEOPTION == 1) .and. allocated(NoahmpIO%tvg_urb2d)
 
       if (NoahmpIO%blkid == 0) then
          write (lev_str, '(I1.1)') NoahmpIO%LEVEL
@@ -379,6 +385,21 @@ contains
             call check_nc(nf90_def_var(ncid, "TGR_URB2D",  rtype, (/nx, ny/),          id_tgr_urb),  "def_var TGR_URB2D")
             call check_nc(nf90_def_var(ncid, "TGRL_URB3D", rtype, (/nx, nsoil_d, ny/), id_tgrl_urb), "def_var TGRL_URB3D")
             call check_nc(nf90_def_var(ncid, "SMR_URB3D",  rtype, (/nx, nsoil_d, ny/), id_smr_urb),  "def_var SMR_URB3D")
+            ! green-roof SFCDIF_URB iteration state, the analogue of CMR/CHR_SFCDIF
+            call check_nc(nf90_def_var(ncid, "CMGR_SFCDIF", rtype, (/nx, ny/),         id_cmgr_sfcdif), "def_var CMGR_SFCDIF")
+            call check_nc(nf90_def_var(ncid, "CHGR_SFCDIF", rtype, (/nx, ny/),         id_chgr_sfcdif), "def_var CHGR_SFCDIF")
+         end if
+
+         ! --- urban in-canyon trees and vegetated ground (TREEOPTION == 1 only) --
+         if (do_urban_nbs) then
+            call check_nc(nf90_def_var(ncid, "TVG_URB2D",      rtype, (/nx, ny/),          id_tvg_urb),      "def_var TVG_URB2D")
+            call check_nc(nf90_def_var(ncid, "TT_URB2D",       rtype, (/nx, ny/),          id_tt_urb),       "def_var TT_URB2D")
+            call check_nc(nf90_def_var(ncid, "XXXVG_URB2D",    rtype, (/nx, ny/),          id_xxxvg_urb),    "def_var XXXVG_URB2D")
+            call check_nc(nf90_def_var(ncid, "CMCG_URB2D",     rtype, (/nx, ny/),          id_cmcg_urb),     "def_var CMCG_URB2D")
+            call check_nc(nf90_def_var(ncid, "FLXHUMVG_URB2D", rtype, (/nx, ny/),          id_flxhumvg_urb), "def_var FLXHUMVG_URB2D")
+            call check_nc(nf90_def_var(ncid, "FLXHUMT_URB2D",  rtype, (/nx, ny/),          id_flxhumt_urb),  "def_var FLXHUMT_URB2D")
+            call check_nc(nf90_def_var(ncid, "TVGL_URB3D",     rtype, (/nx, nsoil_d, ny/), id_tvgl_urb),     "def_var TVGL_URB3D")
+            call check_nc(nf90_def_var(ncid, "SMG_URB3D",      rtype, (/nx, nsoil_d, ny/), id_smg_urb),      "def_var SMG_URB3D")
          end if
 
          call check_nc(nf90_enddef(ncid), "enddef")
@@ -545,6 +566,19 @@ contains
          call check_nc(nf90_put_var(ncid, id_tgr_urb,  NoahmpIO%tgr_urb2d,  start=start, count=count), "put_var TGR_URB2D")
          call check_nc(nf90_put_var(ncid, id_tgrl_urb, NoahmpIO%tgrl_urb3d, start=(/start(1),1,start(2)/), count=(/count(1),NoahmpIO%NSOIL,count(2)/)), "put_var TGRL_URB3D")
          call check_nc(nf90_put_var(ncid, id_smr_urb,  NoahmpIO%smr_urb3d,  start=(/start(1),1,start(2)/), count=(/count(1),NoahmpIO%NSOIL,count(2)/)), "put_var SMR_URB3D")
+         call check_nc(nf90_put_var(ncid, id_cmgr_sfcdif, NoahmpIO%cmgr_sfcdif, start=start, count=count), "put_var CMGR_SFCDIF")
+         call check_nc(nf90_put_var(ncid, id_chgr_sfcdif, NoahmpIO%chgr_sfcdif, start=start, count=count), "put_var CHGR_SFCDIF")
+      end if
+
+      if (do_urban_nbs) then
+         call check_nc(nf90_put_var(ncid, id_tvg_urb,      NoahmpIO%tvg_urb2d,      start=start, count=count), "put_var TVG_URB2D")
+         call check_nc(nf90_put_var(ncid, id_tt_urb,       NoahmpIO%tt_urb2d,       start=start, count=count), "put_var TT_URB2D")
+         call check_nc(nf90_put_var(ncid, id_xxxvg_urb,    NoahmpIO%xxxvg_urb2d,    start=start, count=count), "put_var XXXVG_URB2D")
+         call check_nc(nf90_put_var(ncid, id_cmcg_urb,     NoahmpIO%cmcg_urb2d,     start=start, count=count), "put_var CMCG_URB2D")
+         call check_nc(nf90_put_var(ncid, id_flxhumvg_urb, NoahmpIO%flxhumvg_urb2d, start=start, count=count), "put_var FLXHUMVG_URB2D")
+         call check_nc(nf90_put_var(ncid, id_flxhumt_urb,  NoahmpIO%flxhumt_urb2d,  start=start, count=count), "put_var FLXHUMT_URB2D")
+         call check_nc(nf90_put_var(ncid, id_tvgl_urb, NoahmpIO%tvgl_urb3d, start=(/start(1),1,start(2)/), count=(/count(1),NoahmpIO%NSOIL,count(2)/)), "put_var TVGL_URB3D")
+         call check_nc(nf90_put_var(ncid, id_smg_urb,  NoahmpIO%smg_urb3d,  start=(/start(1),1,start(2)/), count=(/count(1),NoahmpIO%NSOIL,count(2)/)), "put_var SMG_URB3D")
       end if
 
       if (NoahmpIO%blkid == (maxblocks-1)) then

@@ -111,6 +111,36 @@
 !                 other expected-abort cases in this directory are, because
 !                 wrf_error_fatal uses `error stop`.
 !
+!   nbs_closure  -- urban nature-based solutions on (TREEOPTION = 1 and
+!                 GROPTION = 1 with FGR = 0.5, staged by CMake as a modified
+!                 URBPARM.TBL). Same 48 h drive, urban types 1-3, and per step:
+!                 (a) CANYON ENERGY: the unit-harmonised identity above with the
+!                     tree's own budget taken out. urban() aggregates the tree
+!                     into RN (RNT), SH (THT) and LH (QT); with TTscheme = 0 the
+!                     leaf balance carries a heat-storage term that appears in
+!                     none of RN, SH, LH or G, so the canyon closes as
+!                       RN + G = K_RN*(SH/K_SH + LH/K_LH) + S_T,
+!                       S_T = RNT - K_RN*(THT*RHOO*CPP/K_SH + QT*RHOO*ELL/K_LH).
+!                     S_T is reported, and the remainder must close to the same
+!                     solver tolerance as the NbS-off test.
+!                 (b) VEGETATED-GROUND WATER: the 4-layer soil column plus the
+!                     interception store, S = SUM(SMG*DZVG) + CMCG, must satisfy
+!                       S1 - S0 = IN - EVAP - ROOT - RUNOFF + CLAMP + SRT
+!                     each step, where CLAMP is the water urban() adds or removes
+!                     by clamping SMG/SMGP to [SMCWLT, SMCMAX] and by SSTEP's
+!                     0.07 floor, and SRT is the water SRT creates because an
+!                     intermediate layer's drainage is added below but not
+!                     removed (both reported: non-conservative upstream steps,
+!                     not closure errors of this port).
+!                 All terms come from urban()'s optional ERF_NBS_DIAG output.
+!   nbs_mutation -- seeded defects that the nbs_closure asserts must catch:
+!                 the tree net radiation counted in the canyon budget, and the
+!                 evaporation term dropped from the water budget.
+!   nbs_restart  -- urban() keeps no hidden state between calls with NbS on:
+!                 a 48 h run split at 24 h, with an unrelated column (another
+!                 urban type) stepped in between, matches the continuous run
+!                 bit-for-bit in every INOUT state variable and output.
+!
 ! Staged inputs: URBPARM.TBL only (opened by name from CWD by urban_param_init).
 ! Pure Fortran, no NetCDF -- Tier-1 style. Exit code 0 = pass.
 ! ===========================================================================
@@ -125,7 +155,12 @@ program test_urban_column
                               EPSR_TBL, EPSB_TBL, EPSG_TBL,                  &
                               ahoption, alhoption, groption, TREEOPTION,     &
                               IMP_SCHEME, distributed_aerodynamics_option,   &
-                              URBAN_Z0HC_SCALE
+                              URBAN_Z0HC_SCALE, TTscheme,                    &
+                              ERF_NBS_NDIAG, ERF_NBS_QT, ERF_NBS_QVG,        &
+                              ERF_NBS_THT, ERF_NBS_RNT, ERF_NBS_W_IN,        &
+                              ERF_NBS_W_EVAP, ERF_NBS_W_ROOT, ERF_NBS_W_RUN, &
+                              ERF_NBS_W_CLMP, ERF_NBS_W_S0, ERF_NBS_W_S1,    &
+                              ERF_NBS_W_TREE, ERF_NBS_W_BOT, ERF_NBS_W_SRT
 
   implicit none
 
@@ -161,6 +196,11 @@ program test_urban_column
   ! this configuration is 3.7e-6, so this leaves ~27x headroom while still
   ! catching a budget break of a few tenths of a percent of SH.
   real(kind=kind_noahmp), parameter :: SOLVER_REL_TOL = 1.0e-4_kind_noahmp
+  ! Vegetated-ground water closure, relative to the column store (~0.1 m).
+  ! Every term is an exact algebraic piece of urban()'s own update and the
+  ! module is compiled in double precision (NOAHMP_URBAN_R8_FLAGS), so this
+  ! is a roundoff envelope, not a tuned number.
+  real(kind=kind_noahmp), parameter :: NBS_W_TOL = 1.0e-9_kind_noahmp
 
   ! ---- forcing / state / output containers --------------------------------
   type :: urb_forcing
@@ -189,6 +229,7 @@ program test_urban_column
      real(kind=kind_noahmp) :: SW, ALB, LW, G, RN
      real(kind=kind_noahmp) :: PSIM, PSIH, GZ1OZ0
      real(kind=kind_noahmp) :: U10, V10, TH2, Q2, UST
+     real(kind=kind_noahmp) :: NBS(ERF_NBS_NDIAG)   ! urban() ERF_NBS_DIAG
   end type urb_out
 
   ! Fixed synthetic rural tile, standing in for the Noah-MP column the driver
@@ -210,6 +251,7 @@ program test_urban_column
 
   integer :: nfail
   character(len=32) :: which
+  logical :: nbs_mode
   real(kind=kind_noahmp) :: DZR(NL), DZB(NL), DZG(NL)
 
   nfail = 0
@@ -224,8 +266,16 @@ program test_urban_column
   ! Option set this harness is valid for (dev/plan-slucm-coupling.md risk 7.7).
   call expect_int(ahoption,   0, "URBPARM.TBL AHOPTION == 0")
   call expect_int(alhoption,  0, "URBPARM.TBL ALHOPTION == 0")
-  call expect_int(groption,   0, "URBPARM.TBL GROPTION == 0")
-  call expect_int(TREEOPTION, 0, "URBPARM.TBL TREEOPTION == 0")
+  ! The nbs_* selectors run on a table with the NbS switched on; every other
+  ! selector needs them off.
+  nbs_mode = (len_trim(which) >= 4 .and. which(1:4) == "nbs_")
+  if (nbs_mode) then
+     call expect_int(groption,   1, "NbS URBPARM.TBL GROPTION == 1")
+     call expect_int(TREEOPTION, 1, "NbS URBPARM.TBL TREEOPTION == 1")
+  else
+     call expect_int(groption,   0, "URBPARM.TBL GROPTION == 0")
+     call expect_int(TREEOPTION, 0, "URBPARM.TBL TREEOPTION == 0")
+  end if
   call expect_int(IMP_SCHEME, 1, "URBPARM.TBL IMP_SCHEME == 1")
   call expect_int(ICATE,      3, "URBPARM.TBL has 3 urban categories")
   if (distributed_aerodynamics_option) then
@@ -252,6 +302,12 @@ program test_urban_column
      call run_zaguard_abort()
   case ("z0hcguard")
      call run_z0hcguard_abort()
+  case ("nbs_closure")
+     call run_nbs(1, .false.) ; call run_nbs(2, .false.) ; call run_nbs(3, .false.)
+  case ("nbs_mutation")
+     call run_nbs(2, .true.)
+  case ("nbs_restart")
+     call run_nbs_restart(2, 3)
   case ("all")
      call run_closure(1) ; call run_closure(2) ; call run_closure(3)
      call run_mutation()
@@ -894,6 +950,224 @@ contains
 !===========================================================================
 ! Forcing: a 48 h diurnal cycle, local solar time, mid-latitude summer.
 !===========================================================================
+! Urban nature-based solutions: canyon energy and vegetated-ground water
+! closure (selector nbs_closure), or the seeded-defect arm (nbs_mutation).
+!===========================================================================
+  subroutine run_nbs(utype, mutate)
+    integer, intent(in) :: utype
+    logical, intent(in) :: mutate
+
+    type(urb_state)   :: st
+    type(urb_forcing) :: f
+    type(urb_out)     :: o
+    integer :: n, nstep, e_caught, w_caught, nworst_w
+    real(kind=kind_noahmp) :: worst_terms(ERF_NBS_NDIAG)
+    real(kind=kind_noahmp) :: t, scale, s_t, rn_t, tht_h, qt_h, resid_e, resid_e_mut
+    real(kind=kind_noahmp) :: d_s, budget, resid_w, resid_w_mut, w_scale
+    real(kind=kind_noahmp) :: max_e, max_e_rel, max_st, sum_st, max_rnt
+    real(kind=kind_noahmp) :: max_w, max_w_rel, sum_clmp, sum_in, sum_evap, sum_root, clmp1
+    real(kind=kind_noahmp) :: sum_run, sum_tree, sum_ds, max_store, sum_bot, sum_srt
+    real(kind=kind_noahmp) :: tt_min, tt_max, tvg_min, tvg_max, qt_max, qvg_max
+    real(kind=kind_noahmp) :: tgr_min, tgr_max
+
+    call cold_start(st, utype)
+    nstep = 2880
+    e_caught = 0 ; w_caught = 0 ; nworst_w = 0 ; worst_terms = 0.
+    max_e = 0. ; max_e_rel = 0. ; max_st = 0. ; sum_st = 0. ; max_rnt = 0.
+    max_w = 0. ; max_w_rel = 0. ; sum_clmp = 0. ; sum_in = 0. ; sum_evap = 0.
+    sum_root = 0. ; sum_run = 0. ; sum_tree = 0. ; sum_ds = 0. ; max_store = 0.
+    sum_bot = 0. ; sum_srt = 0.
+    tt_min = 1.e30 ; tt_max = -1.e30 ; tvg_min = 1.e30 ; tvg_max = -1.e30
+    tgr_min = 1.e30 ; tgr_max = -1.e30
+    qt_max = 0. ; qvg_max = 0.
+
+    do n = 1, nstep
+       t = real(n, kind_noahmp) * 60.0_kind_noahmp
+       call make_forcing(t, 46.875_kind_noahmp, f)
+       call step_urban(st, f, o, utype)
+
+       if (.not. all_finite(o) .or. any(o%NBS /= o%NBS)) then
+          write(0,'(A,I0,A,I0)') "  FAIL: non-finite urban() output with NbS, utype=", &
+                                 utype, " step=", n
+          nfail = nfail + 1
+          return
+       end if
+
+       ! ---- (a) canyon energy, tree budget taken out ------------------------
+       scale = max(1.0_kind_noahmp, abs(o%RN), abs(o%SH), abs(o%LH), abs(o%G))
+       rn_t  = o%NBS(ERF_NBS_RNT)
+       tht_h = K_RN * o%NBS(ERF_NBS_THT) * f%RHOO * URB_CPP / K_SH
+       qt_h  = K_RN * o%NBS(ERF_NBS_QT)  * f%RHOO * URB_ELL / K_LH
+       s_t   = rn_t - tht_h - qt_h                     ! tree heat storage [W/m2]
+       resid_e = (o%RN + o%G) - K_RN*(o%SH/K_SH + o%LH/K_LH) - s_t
+       max_e     = max(max_e, abs(resid_e))
+       max_e_rel = max(max_e_rel, abs(resid_e)/scale)
+       max_st    = max(max_st, abs(s_t))
+       sum_st    = sum_st + s_t
+       max_rnt   = max(max_rnt, abs(rn_t))
+       ! seeded defect: the tree's net radiation left in the canyon budget
+       resid_e_mut = resid_e + rn_t
+       if (abs(resid_e_mut) > SOLVER_TOL) e_caught = e_caught + 1
+
+       ! ---- (b) vegetated-ground water column -------------------------------
+       d_s    = o%NBS(ERF_NBS_W_S1) - o%NBS(ERF_NBS_W_S0)
+       budget = o%NBS(ERF_NBS_W_IN) - o%NBS(ERF_NBS_W_EVAP) - o%NBS(ERF_NBS_W_ROOT) &
+                - o%NBS(ERF_NBS_W_RUN) + o%NBS(ERF_NBS_W_CLMP) + o%NBS(ERF_NBS_W_SRT)
+       resid_w = d_s - budget
+       w_scale = max(o%NBS(ERF_NBS_W_S1), o%NBS(ERF_NBS_W_S0))
+       max_store = max(max_store, w_scale)
+       if (abs(resid_w) > max_w) then
+          nworst_w = n ; worst_terms = o%NBS
+       end if
+       max_w     = max(max_w, abs(resid_w))
+       max_w_rel = max(max_w_rel, abs(resid_w)/max(w_scale, 1.0e-3_kind_noahmp))
+       ! seeded defect: evaporation dropped from the budget
+       resid_w_mut = resid_w - o%NBS(ERF_NBS_W_EVAP)
+       if (abs(resid_w_mut) > NBS_W_TOL*max(w_scale, 1.0e-3_kind_noahmp)) w_caught = w_caught + 1
+       sum_ds   = sum_ds   + d_s
+       sum_in   = sum_in   + o%NBS(ERF_NBS_W_IN)
+       sum_evap = sum_evap + o%NBS(ERF_NBS_W_EVAP)
+       sum_root = sum_root + o%NBS(ERF_NBS_W_ROOT)
+       sum_run  = sum_run  + o%NBS(ERF_NBS_W_RUN)
+       sum_clmp = sum_clmp + o%NBS(ERF_NBS_W_CLMP)
+       if (n == 1) clmp1 = o%NBS(ERF_NBS_W_CLMP)
+       sum_tree = sum_tree + o%NBS(ERF_NBS_W_TREE)
+       sum_bot  = sum_bot  + o%NBS(ERF_NBS_W_BOT)
+       sum_srt  = sum_srt  + o%NBS(ERF_NBS_W_SRT)
+
+       tt_min  = min(tt_min,  st%TT)  ; tt_max  = max(tt_max,  st%TT)
+       tvg_min = min(tvg_min, st%TVG) ; tvg_max = max(tvg_max, st%TVG)
+       tgr_min = min(tgr_min, st%TGR) ; tgr_max = max(tgr_max, st%TGR)
+       qt_max  = max(qt_max,  o%NBS(ERF_NBS_QT)*f%RHOO)
+       qvg_max = max(qvg_max, o%NBS(ERF_NBS_QVG)*f%RHOO)
+    end do
+
+    if (mutate) then
+       write(*,'(A,I0,A)')    "  --- NbS mutation, urban type ", utype, " ---"
+       write(*,'(A,I0,A,I0)') "    tree RN left in canyon budget: steps rejected = ", e_caught, " of ", nstep
+       write(*,'(A,I0,A,I0)') "    EVAP dropped from water budget: steps rejected = ", w_caught, " of ", nstep
+       ! RNT vanishes at night (no shortwave, small net longwave) and EVAP
+       ! vanishes when the column is dry, so neither defect can fire on every
+       ! step; require a substantial share.
+       call expect_gt(real(e_caught, kind_noahmp), 0.25_kind_noahmp*real(nstep, kind_noahmp), &
+                      "energy assert catches the tree-radiation defect", utype)
+       call expect_gt(real(w_caught, kind_noahmp), 0.25_kind_noahmp*real(nstep, kind_noahmp), &
+                      "water assert catches the dropped-evaporation defect", utype)
+       return
+    end if
+
+    write(*,'(A,I0,A)')            "  --- NbS closure, urban type ", utype, " (48 h @ 60 s) ---"
+    write(*,'(A,ES12.4,A,ES12.4)') "    energy: max |canyon residual| = ", max_e, " W/m2 ; /scale = ", max_e_rel
+    write(*,'(A,ES12.4,A,ES12.4,A,ES12.4)') "    tree: max |RNT| = ", max_rnt, " ; max |S_T| = ", max_st, &
+                                   " ; mean S_T = ", sum_st/real(nstep, kind_noahmp)
+    write(*,'(A,ES12.4,A,ES12.4,A,ES12.4)') "    water: max |residual| = ", max_w, " m ; /store = ", max_w_rel, &
+                                   " ; max store = ", max_store
+    write(*,'(A,I0,A,7ES11.3)')    "    worst water step ", nworst_w, ": S0 S1 IN EVAP ROOT RUN CLAMP = ", &
+         worst_terms(ERF_NBS_W_S0), worst_terms(ERF_NBS_W_S1), worst_terms(ERF_NBS_W_IN), &
+         worst_terms(ERF_NBS_W_EVAP), worst_terms(ERF_NBS_W_ROOT), worst_terms(ERF_NBS_W_RUN), &
+         worst_terms(ERF_NBS_W_CLMP)
+    write(*,'(A,6ES11.3)')         "    48 h sums [m]: dS IN EVAP ROOT RUN CLAMP = ", &
+                                   sum_ds, sum_in, sum_evap, sum_root, sum_run, sum_clmp
+    write(*,'(A,ES12.4,A,ES12.4)') "    root uptake vs tree transpiration [m]: ", sum_root, " vs ", sum_tree
+    write(*,'(A,ES12.4)')          "    of CLAMP, added on the first step [m]: ", clmp1
+    write(*,'(A,ES12.4)')          "    bottom-layer uptake + transpiration never removed [m]: ", sum_bot
+    write(*,'(A,ES12.4)')          "    water created by SRT's unbalanced layer-2 drainage [m]: ", sum_srt
+    write(*,'(A,2F9.3,A,2F9.3,A,2F9.3)') "    TT range ", tt_min, tt_max, " ; TVG range ", tvg_min, tvg_max, &
+                                   " ; TGR range ", tgr_min, tgr_max
+    write(*,'(A,ES12.4,A,ES12.4)') "    max ET [kg/m2/s]: tree ", qt_max, " ; vegetated ground ", qvg_max
+
+    ! Absolute only: with five facets solved by Newton iteration (roof, green
+    ! roof, wall, road, vegetated ground) plus the tree, the residual is a few
+    ! solver tolerances (measured ~0.11 W/m2 against 4.19e-2 per facet), and
+    ! dividing it by the flux scale near the twice-daily zero crossings of
+    ! RN/SH/G inflates it without meaning anything.
+    call expect_le(max_e, SOLVER_TOL, "NbS canyon energy closes to the solver tolerance", utype)
+    call expect_le(max_w_rel, NBS_W_TOL, "vegetated-ground water closes each step", utype)
+    ! not-a-no-op: the NbS physics must have run
+    call expect_gt(max_rnt, 10.0_kind_noahmp,          "tree absorbs radiation", utype)
+    call expect_gt(tt_max - tt_min, 2.0_kind_noahmp,   "tree temperature has a diurnal range", utype)
+    call expect_gt(tvg_max - tvg_min, 2.0_kind_noahmp, "vegetated-ground temperature has a diurnal range", utype)
+    call expect_gt(tgr_max - tgr_min, 2.0_kind_noahmp, "green-roof temperature has a diurnal range", utype)
+    call expect_gt(qt_max, 0.0_kind_noahmp,            "tree transpires", utype)
+    call expect_gt(qvg_max, 0.0_kind_noahmp,           "vegetated ground evaporates", utype)
+    call expect_gt(sum_in, 0.0_kind_noahmp,            "rain reaches the vegetated ground", utype)
+  end subroutine run_nbs
+
+!===========================================================================
+! NbS restart continuity: urban() must carry everything through its INOUT
+! arguments. Split a 48 h run at 24 h, step an unrelated column in between
+! (to disturb any SAVEd module state), resume, and require bit-identity.
+!===========================================================================
+  subroutine run_nbs_restart(utype, other)
+    integer, intent(in) :: utype, other
+
+    type(urb_state)   :: sa, sb, sx
+    type(urb_forcing) :: f
+    type(urb_out)     :: oa, ob, ox
+    integer :: n, nhalf, nstep
+    real(kind=kind_noahmp) :: t
+
+    nstep = 2880 ; nhalf = 1440
+    call cold_start(sa, utype)
+    do n = 1, nstep
+       t = real(n, kind_noahmp) * 60.0_kind_noahmp
+       call make_forcing(t, 46.875_kind_noahmp, f)
+       call step_urban(sa, f, oa, utype)
+    end do
+
+    call cold_start(sb, utype)
+    do n = 1, nhalf
+       t = real(n, kind_noahmp) * 60.0_kind_noahmp
+       call make_forcing(t, 46.875_kind_noahmp, f)
+       call step_urban(sb, f, ob, utype)
+    end do
+    ! the "checkpoint": only sb survives. Run a different column meanwhile.
+    call cold_start(sx, other)
+    do n = 1, 120
+       t = real(n + 600, kind_noahmp) * 60.0_kind_noahmp
+       call make_forcing(t, 46.875_kind_noahmp, f)
+       call step_urban(sx, f, ox, other)
+    end do
+    do n = nhalf + 1, nstep
+       t = real(n, kind_noahmp) * 60.0_kind_noahmp
+       call make_forcing(t, 46.875_kind_noahmp, f)
+       call step_urban(sb, f, ob, utype)
+    end do
+
+    write(*,'(A,I0,A,I0,A)') "  --- NbS restart continuity, urban type ", utype, &
+                             " (interleaved type ", other, ") ---"
+    call expect_bitwise(sb%TT,       sa%TT,       "TT",       utype)
+    call expect_bitwise(sb%TVG,      sa%TVG,      "TVG",      utype)
+    call expect_bitwise(sb%XXXVG,    sa%XXXVG,    "XXXVG",    utype)
+    call expect_bitwise(sb%CMCG,     sa%CMCG,     "CMCG",     utype)
+    call expect_bitwise(sb%FLXHUMVG, sa%FLXHUMVG, "FLXHUMVG", utype)
+    call expect_bitwise(sb%FLXHUMT,  sa%FLXHUMT,  "FLXHUMT",  utype)
+    do n = 1, NL
+       call expect_bitwise(sb%TVGL(n), sa%TVGL(n), "TVGL", n)
+       call expect_bitwise(sb%SMG(n),  sa%SMG(n),  "SMG",  n)
+       call expect_bitwise(sb%TGRL(n), sa%TGRL(n), "TGRL", n)
+       call expect_bitwise(sb%SMR(n),  sa%SMR(n),  "SMR",  n)
+       call expect_bitwise(sb%TRL(n),  sa%TRL(n),  "TRL",  n)
+       call expect_bitwise(sb%TGL(n),  sa%TGL(n),  "TGL",  n)
+    end do
+    call expect_bitwise(sb%CMCR, sa%CMCR, "CMCR", utype)
+    call expect_bitwise(sb%TGR,  sa%TGR,  "TGR",  utype)
+    call expect_bitwise(sb%CMGR, sa%CMGR, "CMGR", utype)
+    call expect_bitwise(sb%CHGR, sa%CHGR, "CHGR", utype)
+    call expect_bitwise(sb%TC,   sa%TC,   "TC",   utype)
+    call expect_bitwise(sb%QC,   sa%QC,   "QC",   utype)
+    call expect_bitwise(ob%SH,   oa%SH,   "SH",   utype)
+    call expect_bitwise(ob%LH,   oa%LH,   "LH",   utype)
+    call expect_bitwise(ob%TS,   oa%TS,   "TS",   utype)
+    do n = 1, ERF_NBS_NDIAG
+       call expect_bitwise(ob%NBS(n), oa%NBS(n), "ERF_NBS_DIAG", n)
+    end do
+    ! not vacuous: the tree state differs from its cold start
+    call expect_gt(abs(sa%TT - 293.0_kind_noahmp) + abs(sa%SMG(1) - 0.2_kind_noahmp), &
+                   0.0_kind_noahmp, "NbS state evolved before the comparison", utype)
+  end subroutine run_nbs_restart
+
+!===========================================================================
   subroutine make_forcing(t, za, f)
     real(kind=kind_noahmp), intent(in)  :: t     ! [s] since local solar midnight
     real(kind=kind_noahmp), intent(in)  :: za    ! [m] reference height
@@ -1056,7 +1330,7 @@ contains
                st%FLXHUMR, st%FLXHUMB, st%FLXHUMG,                             &
                st%TVG, st%TT, st%XXXVG, st%TVGL, st%SMG, st%CMCG,              &
                st%FLXHUMVG, st%FLXHUMT,                                        &
-               LF_URB_S, Z0_URB, VEGFRAC)
+               LF_URB_S, Z0_URB, VEGFRAC, o%NBS)
   end subroutine step_urban
 
 !===========================================================================

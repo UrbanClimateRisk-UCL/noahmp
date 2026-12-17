@@ -248,6 +248,23 @@
     NoahmpArray2D<noahmp_real> frc_urb2d[xstart:xend, ystart:yend];    // urban fraction [-]
     int SF_URBAN_PHYSICS = 0;                                          // urban physics option (0=bulk, 1=SLUCM)
     NoahmpArray3D<noahmp_real> DZ8W[xstart:xend, kms:kme, ystart:yend]; // thickness of atmo layers [m]
+
+    // SLUCM urban nature-based solutions (TREEOPTION = 1: in-canyon trees and
+    // vegetated ground, Huang and Wang, WRF PR #2272/#2312) -- APPENDED (order is ABI order).
+    // The eight prognostic arrays urban() carries between steps (WRF Registry names,
+    // lower case); restarted under TREEOPTION = 1 only. Allocated for every
+    // SF_URBAN_PHYSICS, filled with the undefined sentinel unless SLUCM runs with
+    // TREEOPTION = 1. The last two are diagnostics for ERF's 2-D plot output.
+    NoahmpArray2D<noahmp_real> tvg_urb2d[xstart:xend, ystart:yend];      // vegetated-ground skin temperature [K]
+    NoahmpArray2D<noahmp_real> tt_urb2d[xstart:xend, ystart:yend];       // tree (leaf) temperature [K]
+    NoahmpArray2D<noahmp_real> xxxvg_urb2d[xstart:xend, ystart:yend];    // M-O stability parameter above vegetated ground [-]
+    NoahmpArray2D<noahmp_real> cmcg_urb2d[xstart:xend, ystart:yend];     // canopy-intercepted water on vegetated ground [m]
+    NoahmpArray2D<noahmp_real> flxhumvg_urb2d[xstart:xend, ystart:yend]; // kinematic moisture flux from vegetated ground, per facet area [m s-1]
+    NoahmpArray2D<noahmp_real> flxhumt_urb2d[xstart:xend, ystart:yend];  // kinematic moisture flux from tree leaves, per leaf area [m s-1]
+    NoahmpArray3D<noahmp_real> tvgl_urb3d[xstart:xend, 1:nsoil, ystart:yend]; // vegetated-ground layer temperature [K]
+    NoahmpArray3D<noahmp_real> smg_urb3d[xstart:xend, 1:nsoil, ystart:yend];  // vegetated-ground layer soil moisture [m3 m-3]
+    NoahmpArray2D<noahmp_real> et_tree_urb2d[xstart:xend, ystart:yend];  // tree transpiration, per urban-tile plan area [kg m-2 s-1]
+    NoahmpArray2D<noahmp_real> et_vg_urb2d[xstart:xend, ystart:yend];    // vegetated-ground evapotranspiration, per urban-tile plan area [kg m-2 s-1]
 }
 
 extern "C" {

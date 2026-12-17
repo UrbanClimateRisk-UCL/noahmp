@@ -28,6 +28,10 @@
 !       and require bit-exact recovery; assert the green-roof set is ABSENT.
 !   greenroof           -- GROPTION = 1. Same, with the green-roof set PRESENT
 !       and round-tripping.
+!   nbs                 -- GROPTION = 1 and TREEOPTION = 1. Same, with the
+!       green-roof set and the eight in-canyon tree/vegetated-ground arrays
+!       (TVG/TT/XXXVG/CMCG/FLXHUMVG/FLXHUMT/TVGL/SMG) PRESENT and round-tripping.
+!       The roundtrip and greenroof selectors assert that set ABSENT.
 !   gate                -- SF_URBAN_PHYSICS = 0 with the urban arrays allocated:
 !       the checkpoint must contain no urban variable at all.
 !   legacy              -- write a non-urban checkpoint, then read it back as an
@@ -45,7 +49,7 @@ program test_io_restart_urban
   use NoahmpWriteRestartMod, only : NoahmpWriteRestart
   use NoahmpReadRestartMod,  only : NoahmpReadRestart
   use NoahmpUrbanDriverMainMod, only : NoahmpUrbanInit
-  use module_sf_urban,       only : groption
+  use module_sf_urban,       only : groption, TREEOPTION
   use NoahmpTestIOSupport
 
   implicit none
@@ -69,8 +73,13 @@ program test_io_restart_urban
 
   select case (trim(which))
 
-  case ("roundtrip", "greenroof")
-     if (trim(which) == "greenroof") then
+  case ("roundtrip", "greenroof", "nbs")
+     TREEOPTION = 0
+     if (trim(which) == "nbs") then
+        groption   = 1
+        TREEOPTION = 1
+        dir        = "rst_urban_nbs"
+     else if (trim(which) == "greenroof") then
         groption = 1
         dir      = "rst_urban_greenroof"
      else
@@ -93,6 +102,12 @@ program test_io_restart_urban
      call expect_var(trim(dir), "SH_URB2D",      .true.)
      call expect_var(trim(dir), "CMCR_URB2D",    groption == 1)
      call expect_var(trim(dir), "SMR_URB3D",     groption == 1)
+     call expect_var(trim(dir), "CHGR_SFCDIF",   groption == 1)
+     call expect_var(trim(dir), "TVG_URB2D",      TREEOPTION == 1)
+     call expect_var(trim(dir), "TT_URB2D",       TREEOPTION == 1)
+     call expect_var(trim(dir), "FLXHUMT_URB2D",  TREEOPTION == 1)
+     call expect_var(trim(dir), "TVGL_URB3D",     TREEOPTION == 1)
+     call expect_var(trim(dir), "SMG_URB3D",      TREEOPTION == 1)
 
      ! Wipe, restore, require bit-exact recovery.
      call visit_urban(blk, ZERO)
@@ -106,6 +121,7 @@ program test_io_restart_urban
      ! Urban arrays allocated but the scheme off: nothing urban may be written.
      dir = "rst_urban_gate"
      groption = 0
+     TREEOPTION = 0
      call enable_urban(blk)
      blk%SF_URBAN_PHYSICS = 0
 
@@ -129,6 +145,7 @@ program test_io_restart_urban
      call expect_var(trim(dir), "UST_URB2D",     .false.)
      call expect_var(trim(dir), "SH_URB2D",      .false.)
      call expect_var(trim(dir), "CMCR_URB2D",    .false.)
+     call expect_var(trim(dir), "TVG_URB2D",     .false.)
      ! ... and the Noah-MP set is of course still there.
      call expect_var(trim(dir), "TSLB",          .true.)
 
@@ -141,6 +158,7 @@ program test_io_restart_urban
      ! and continue, not abort, leaving the cold-start urban state in place.
      dir = "rst_urban_legacy"
      groption = 0
+     TREEOPTION = 0
      call enable_urban(blk)
      blk%SF_URBAN_PHYSICS = 0
      call NoahmpWriteRestart(blk, trim(dir), 1)
@@ -228,6 +246,8 @@ contains
     call tio_expect(allocated(b%trl_urb3d),  "urban 3-D state allocated")
     call tio_expect(allocated(b%cmr_sfcdif), "SFCDIF_URB state allocated")
     call tio_expect(allocated(b%cmcr_urb2d), "green-roof state allocated")
+    call tio_expect(allocated(b%tvg_urb2d),  "in-canyon NbS 2-D state allocated")
+    call tio_expect(allocated(b%smg_urb3d),  "in-canyon NbS 3-D state allocated")
   end subroutine enable_urban
 
   ! Distinct per-(variable,index) tags: a writer/reader that transposes two
@@ -280,6 +300,19 @@ contains
        call op2d(b%tgr_urb2d,  225, mode, "tgr_urb2d")
        call op3d(b%tgrl_urb3d, 226, mode, "tgrl_urb3d")
        call op3d(b%smr_urb3d,  227, mode, "smr_urb3d")
+       call op2d(b%cmgr_sfcdif, 230, mode, "cmgr_sfcdif")
+       call op2d(b%chgr_sfcdif, 231, mode, "chgr_sfcdif")
+    end if
+
+    if (TREEOPTION == 1) then
+       call op2d(b%tvg_urb2d,      232, mode, "tvg_urb2d")
+       call op2d(b%tt_urb2d,       233, mode, "tt_urb2d")
+       call op2d(b%xxxvg_urb2d,    234, mode, "xxxvg_urb2d")
+       call op2d(b%cmcg_urb2d,     235, mode, "cmcg_urb2d")
+       call op2d(b%flxhumvg_urb2d, 236, mode, "flxhumvg_urb2d")
+       call op2d(b%flxhumt_urb2d,  237, mode, "flxhumt_urb2d")
+       call op3d(b%tvgl_urb3d,     238, mode, "tvgl_urb3d")
+       call op3d(b%smg_urb3d,      239, mode, "smg_urb3d")
     end if
   end subroutine visit_urban
 
