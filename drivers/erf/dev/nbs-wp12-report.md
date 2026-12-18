@@ -108,7 +108,7 @@ threads that loop today.
 
 ## Tests
 
-Noah-MP standalone CTest: **42/42** (37 before; five new). ERF unit tests:
+Noah-MP standalone CTest: **43/43** (37 before; six new). ERF unit tests:
 **424/424**. All on CPU (GCC 11, OpenMPI 4.1.6, double precision) unless noted.
 
 | Test | Result |
@@ -117,6 +117,7 @@ Noah-MP standalone CTest: **42/42** (37 before; five new). ERF unit tests:
 | `urban_column_nbs_mutation` | tree net radiation left in the canyon budget rejected on 2872/2880 steps; dropped evaporation rejected on 2880/2880 |
 | `urban_column_nbs_restart` | 2880 continuous steps vs 1440 + 120 steps of another column + 1440: bit-identical |
 | `io_restart_urban_nbs` | all NbS and green-roof checkpoint fields present and bit-exact; absent when `TREEOPTION = 0` |
+| `io_restart_urban_nbs_mask` | urban mask changed between checkpoint and restart: a cell urban only now keeps its cold seed, a cell no longer urban returns to the sentinel, unchanged cells restore bit-exactly (fails on both counts against the reader without the fix) |
 | `io_restart_step_urban_nbs` | driver-level restart: every NbS member, both ET diagnostics and the green-roof set `max|diff| = 0` |
 | SLUCM_Smoke, NbS off, 1 and 2 ranks | PASS; urban, urban_ah and rural runs bit-identical to `development` (553/553/483 variable-samples each) |
 | SLUCM_Smoke `--nbs`, 1 vs 2 ranks | PASS; 609/609 variable-samples bit-identical |
@@ -151,7 +152,12 @@ drainage 0.04. Per type, the bottom-layer uptake that `SSTEP` never removes is
 - Restart and land output gated on `TREEOPTION`/`GROPTION`; a missing restart
   field warns, it does not abort.
 - New guards: `TREEOPTION = 1` requires `TS_SCHEME = 1` (the `TS_SCHEME = 0`
-  tree path is incomplete upstream), `TTscheme ∈ {0, 1}`.
+  tree path is incomplete upstream), `TTscheme ∈ {0, 1}`, and `RTREE`,
+  `LAI_TREE`, `LAI_VEG > 0` for every urban category (`urban()` divides by
+  them before its own zero checks).
+- On restart the eight NbS arrays are reconciled cell by cell with this run's
+  urban mask, so a cell that became urban since the checkpoint keeps its cold
+  seed instead of the stored sentinel; with an unchanged mask this is a no-op.
 - Shipped `URBPARM.TBL` unchanged (`TREEOPTION = GROPTION = 0`); the NbS smoke
   case is opt-in (`--nbs`).
 - Water closure checked for the vegetated-ground column only; upstream
