@@ -342,11 +342,12 @@ contains
    ! helpers
 
    ! Reconcile restored in-canyon NbS state with the cells this run treats as
-   ! urban, cell by cell, using TVG_URB2D as the marker for all eight fields
-   ! (they are written and masked together). s_* hold the cold seed on entry
-   ! to NoahmpReadRestart, which is the sentinel exactly on non-urban cells.
+   ! urban, field by field and cell by cell (layer by layer for TVGL/SMG). s_*
+   ! hold the cold seed on entry to NoahmpReadRestart, which is the sentinel
+   ! exactly on the cells this run does not treat as urban.
    !  - not urban now               -> sentinel (no stale restored tree state)
-   !  - urban now, sentinel in file -> keep the cold seed (cell became urban)
+   !  - urban now, sentinel in file -> keep the cold seed (cell became urban,
+   !                                   or the field is missing from the file)
    !  - otherwise                   -> the restored value (unchanged)
    ! With an unchanged land mask neither branch fires, so restarts stay bitwise.
    subroutine nbs_keep_seed(NoahmpIO, s_tvg, s_tt, s_xxxvg, s_cmcg, s_flxhumvg, s_flxhumt, &
@@ -355,34 +356,36 @@ contains
       real(kind=kind_noahmp), intent(in)    :: s_tvg(:,:), s_tt(:,:), s_xxxvg(:,:), s_cmcg(:,:)
       real(kind=kind_noahmp), intent(in)    :: s_flxhumvg(:,:), s_flxhumt(:,:)
       real(kind=kind_noahmp), intent(in)    :: s_tvgl(:,:,:), s_smg(:,:,:)
-      integer :: i, j, i0, j0, ii, jj
-      i0 = lbound(NoahmpIO%tvg_urb2d, 1) - 1
-      j0 = lbound(NoahmpIO%tvg_urb2d, 2) - 1
-      do jj = 1, size(s_tvg, 2)
-         do ii = 1, size(s_tvg, 1)
-            i = i0 + ii ; j = j0 + jj
-            if ( s_tvg(ii,jj) == undefined_real_neg ) then
-               NoahmpIO%tvg_urb2d(i,j)      = undefined_real_neg
-               NoahmpIO%tt_urb2d(i,j)       = undefined_real_neg
-               NoahmpIO%xxxvg_urb2d(i,j)    = undefined_real_neg
-               NoahmpIO%cmcg_urb2d(i,j)     = undefined_real_neg
-               NoahmpIO%flxhumvg_urb2d(i,j) = undefined_real_neg
-               NoahmpIO%flxhumt_urb2d(i,j)  = undefined_real_neg
-               NoahmpIO%tvgl_urb3d(i,:,j)   = undefined_real_neg
-               NoahmpIO%smg_urb3d(i,:,j)    = undefined_real_neg
-            else if ( NoahmpIO%tvg_urb2d(i,j) == undefined_real_neg ) then
-               NoahmpIO%tvg_urb2d(i,j)      = s_tvg(ii,jj)
-               NoahmpIO%tt_urb2d(i,j)       = s_tt(ii,jj)
-               NoahmpIO%xxxvg_urb2d(i,j)    = s_xxxvg(ii,jj)
-               NoahmpIO%cmcg_urb2d(i,j)     = s_cmcg(ii,jj)
-               NoahmpIO%flxhumvg_urb2d(i,j) = s_flxhumvg(ii,jj)
-               NoahmpIO%flxhumt_urb2d(i,j)  = s_flxhumt(ii,jj)
-               NoahmpIO%tvgl_urb3d(i,:,j)   = s_tvgl(ii,:,jj)
-               NoahmpIO%smg_urb3d(i,:,j)    = s_smg(ii,:,jj)
-            end if
-         end do
-      end do
+      call keep2(NoahmpIO%tvg_urb2d,      s_tvg)
+      call keep2(NoahmpIO%tt_urb2d,       s_tt)
+      call keep2(NoahmpIO%xxxvg_urb2d,    s_xxxvg)
+      call keep2(NoahmpIO%cmcg_urb2d,     s_cmcg)
+      call keep2(NoahmpIO%flxhumvg_urb2d, s_flxhumvg)
+      call keep2(NoahmpIO%flxhumt_urb2d,  s_flxhumt)
+      call keep3(NoahmpIO%tvgl_urb3d,     s_tvgl)
+      call keep3(NoahmpIO%smg_urb3d,      s_smg)
    end subroutine nbs_keep_seed
+
+   ! Assumed shape: a and s index 1..n alike whatever the arrays' bounds.
+   subroutine keep2(a, s)
+      real(kind=kind_noahmp), intent(inout) :: a(:,:)
+      real(kind=kind_noahmp), intent(in)    :: s(:,:)
+      where (s == undefined_real_neg)
+         a = undefined_real_neg
+      elsewhere (a == undefined_real_neg)
+         a = s
+      end where
+   end subroutine keep2
+
+   subroutine keep3(a, s)
+      real(kind=kind_noahmp), intent(inout) :: a(:,:,:)
+      real(kind=kind_noahmp), intent(in)    :: s(:,:,:)
+      where (s == undefined_real_neg)
+         a = undefined_real_neg
+      elsewhere (a == undefined_real_neg)
+         a = s
+      end where
+   end subroutine keep3
 
    ! `nmiss`, where present, counts optional variables absent from the file and
    ! names each one once per process. Absent from every pre-existing call site,

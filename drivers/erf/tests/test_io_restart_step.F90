@@ -507,7 +507,8 @@ contains
     real(kind=kind_noahmp) :: d
     d = maxval(abs(a2 - b2))
     write(*,'(A,A10,A,ES13.6)') "  cmp ", name, " max|diff| = ", d
-    call tio_expect(d == 0.0_kind_noahmp, &
+    ! all(==), not just d == 0: MAXVAL may skip a NaN in one leg
+    call tio_expect(d == 0.0_kind_noahmp .and. all(a2 == b2), &
                     trim(s%name)//":"//trim(name)//" bit-exact across restart")
   end subroutine cmp2d
 
@@ -518,7 +519,7 @@ contains
     real(kind=kind_noahmp) :: d
     d = maxval(abs(a3 - b3))
     write(*,'(A,A10,A,ES13.6)') "  cmp ", name, " max|diff| = ", d
-    call tio_expect(d == 0.0_kind_noahmp, &
+    call tio_expect(d == 0.0_kind_noahmp .and. all(a3 == b3), &
                     trim(s%name)//":"//trim(name)//" bit-exact across restart")
   end subroutine cmp3d
 

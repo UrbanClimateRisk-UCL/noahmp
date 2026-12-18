@@ -206,9 +206,10 @@ contains
        ! longwave terms, and TRANSP/STOMATAL by LAI_VEG/LAI_TREE, before any of
        ! its later zero guards, so a zero entry gives 0/0 on that urban type.
        if ( TREEOPTION == 1 ) then
-          if ( any(RTREE_TBL(1:ICATE) <= 0.0) .or. any(LAI_TREE_TBL(1:ICATE) <= 0.0) .or. &
-               any(LAI_VEG_TBL(1:ICATE) <= 0.0) ) then
-             write(*,*) 'FATAL: TREEOPTION = 1 needs RTREE, LAI_TREE and LAI_VEG > 0 for every'
+          ! written as .not.(x > 0) so a NaN entry is rejected too
+          if ( .not. ( all(RTREE_TBL(1:ICATE) > 0.0) .and. all(LAI_TREE_TBL(1:ICATE) > 0.0) .and. &
+                       all(LAI_VEG_TBL(1:ICATE) > 0.0) ) ) then
+             write(*,*) 'FATAL: TREEOPTION = 1 needs finite RTREE, LAI_TREE, LAI_VEG > 0 for every'
              write(*,*) '       urban category in URBPARM.TBL; got RTREE = ', RTREE_TBL(1:ICATE)
              write(*,*) '       LAI_TREE = ', LAI_TREE_TBL(1:ICATE), ' LAI_VEG = ', LAI_VEG_TBL(1:ICATE)
              call NoahmpIO_abort()

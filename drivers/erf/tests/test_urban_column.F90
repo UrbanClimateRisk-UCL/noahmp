@@ -199,8 +199,10 @@ program test_urban_column
   ! Vegetated-ground water closure, relative to the column store (~0.1 m).
   ! Every term is an exact algebraic piece of urban()'s own update and the
   ! module is compiled in double precision (NOAHMP_URBAN_R8_FLAGS), so this
-  ! is a roundoff envelope, not a tuned number.
-  real(kind=kind_noahmp), parameter :: NBS_W_TOL = 1.0e-9_kind_noahmp
+  ! is a roundoff envelope, not a tuned number. Widened to 100 ulp when the
+  ! module is built single (NOAHMP_PROMOTE_URBAN_REAL=OFF); 1e-9 in double.
+  real(kind=kind_noahmp), parameter :: NBS_W_TOL = &
+       max(1.0e-9_kind_noahmp, 100.0_kind_noahmp*epsilon(1.0_kind_noahmp))
 
   ! ---- forcing / state / output containers --------------------------------
   type :: urb_forcing
