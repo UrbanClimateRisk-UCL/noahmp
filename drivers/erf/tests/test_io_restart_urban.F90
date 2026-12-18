@@ -32,6 +32,11 @@
 !       green-roof set and the eight in-canyon tree/vegetated-ground arrays
 !       (TVG/TT/XXXVG/CMCG/FLXHUMVG/FLXHUMT/TVGL/SMG) PRESENT and round-tripping.
 !       The roundtrip and greenroof selectors assert that set ABSENT.
+!   nbs_mask            -- TREEOPTION = 1, urban mask changed between checkpoint
+!       and restart. A cell that was not urban when written (sentinel in the
+!       file) but is urban now must keep its cold seed; a cell that was urban
+!       but is not now must come back as the sentinel; every other cell is
+!       restored from the file.
 !   gate                -- SF_URBAN_PHYSICS = 0 with the urban arrays allocated:
 !       the checkpoint must contain no urban variable at all.
 !   legacy              -- write a non-urban checkpoint, then read it back as an
@@ -43,7 +48,7 @@ program test_io_restart_urban
 
   use, intrinsic :: ieee_arithmetic, only : ieee_is_finite, ieee_value, ieee_quiet_nan
   use netcdf
-  use Machine,               only : kind_noahmp
+  use Machine,               only : kind_noahmp, undefined_real_neg
   use NoahmpIOVarType,       only : NoahmpIO_type
   use NoahmpIOVarInitMod,    only : NoahmpIOVarInitDefault
   use NoahmpWriteRestartMod, only : NoahmpWriteRestart
@@ -116,6 +121,42 @@ program test_io_restart_urban
 
      call tio_mpi_finalize()
      call tio_finish("test_io_restart_urban ("//trim(which)//")")
+
+  case ("nbs_mask")
+     block
+        integer :: ia, ib, ic, j0, k
+        real(kind=kind_noahmp), parameter :: seed = 123.5_kind_noahmp
+        groption   = 1
+        TREEOPTION = 1
+        dir        = "rst_urban_nbs_mask"
+        call enable_urban(blk)
+        ia = blk%XSTART ; ib = blk%XSTART + 1 ; ic = blk%XSTART + 2 ; j0 = blk%YSTART
+
+        ! Checkpoint: cell A not urban (sentinel), B and C urban (tagged values).
+        call visit_urban(blk, FILL)
+        call set_nbs_cell(blk, ia, j0, undefined_real_neg)
+        call NoahmpWriteRestart(blk, trim(dir), 1)
+
+        ! Restarting run's cold seed: A is urban now, B no longer is.
+        call visit_urban(blk, ZERO)
+        call set_nbs_all(blk, seed)
+        call set_nbs_cell(blk, ib, j0, undefined_real_neg)
+        call NoahmpReadRestart(blk, trim(dir), 1)
+
+        call tio_expect(nbs_cell_is(blk, ia, j0, seed), &
+             "cell urban now but not in the checkpoint keeps its cold seed (no sentinel)")
+        call tio_expect(nbs_cell_is(blk, ib, j0, undefined_real_neg), &
+             "cell urban in the checkpoint but not now comes back as the sentinel")
+        call tio_expect(blk%tvg_urb2d(ic, j0) == expr_r(232, ic-blk%XSTART+1, 1, 1), &
+             "unchanged urban cell restores TVG_URB2D from the checkpoint")
+        do k = 1, NSOIL
+           call tio_expect(blk%smg_urb3d(ic, k, j0) == expr_r(239, ic-blk%XSTART+1, k, 1), &
+                "unchanged urban cell restores SMG_URB3D from the checkpoint")
+        end do
+     end block
+
+     call tio_mpi_finalize()
+     call tio_finish("test_io_restart_urban (nbs_mask)")
 
   case ("gate")
      ! Urban arrays allocated but the scheme off: nothing urban may be written.
@@ -249,6 +290,34 @@ contains
     call tio_expect(allocated(b%tvg_urb2d),  "in-canyon NbS 2-D state allocated")
     call tio_expect(allocated(b%smg_urb3d),  "in-canyon NbS 3-D state allocated")
   end subroutine enable_urban
+
+  ! The eight in-canyon NbS state arrays at one cell / everywhere.
+  subroutine set_nbs_cell(b, i, j, v)
+    type(NoahmpIO_type),    intent(inout) :: b
+    integer,                intent(in)    :: i, j
+    real(kind=kind_noahmp), intent(in)    :: v
+    b%tvg_urb2d(i,j) = v ; b%tt_urb2d(i,j) = v ; b%xxxvg_urb2d(i,j) = v
+    b%cmcg_urb2d(i,j) = v ; b%flxhumvg_urb2d(i,j) = v ; b%flxhumt_urb2d(i,j) = v
+    b%tvgl_urb3d(i,:,j) = v ; b%smg_urb3d(i,:,j) = v
+  end subroutine set_nbs_cell
+
+  subroutine set_nbs_all(b, v)
+    type(NoahmpIO_type),    intent(inout) :: b
+    real(kind=kind_noahmp), intent(in)    :: v
+    b%tvg_urb2d = v ; b%tt_urb2d = v ; b%xxxvg_urb2d = v
+    b%cmcg_urb2d = v ; b%flxhumvg_urb2d = v ; b%flxhumt_urb2d = v
+    b%tvgl_urb3d = v ; b%smg_urb3d = v
+  end subroutine set_nbs_all
+
+  logical function nbs_cell_is(b, i, j, v)
+    type(NoahmpIO_type),    intent(in) :: b
+    integer,                intent(in) :: i, j
+    real(kind=kind_noahmp), intent(in) :: v
+    nbs_cell_is = b%tvg_urb2d(i,j) == v .and. b%tt_urb2d(i,j) == v .and. &
+                  b%xxxvg_urb2d(i,j) == v .and. b%cmcg_urb2d(i,j) == v .and. &
+                  b%flxhumvg_urb2d(i,j) == v .and. b%flxhumt_urb2d(i,j) == v .and. &
+                  all(b%tvgl_urb3d(i,:,j) == v) .and. all(b%smg_urb3d(i,:,j) == v)
+  end function nbs_cell_is
 
   ! Distinct per-(variable,index) tags: a writer/reader that transposes two
   ! variables fails, not just one that drops a value.

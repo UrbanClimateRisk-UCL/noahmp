@@ -28,7 +28,7 @@ module NoahmpReadRestartMod
 
    use mpi
    use netcdf
-   use Machine, only : kind_noahmp, c_kind_noahmp
+   use Machine, only : kind_noahmp, c_kind_noahmp, undefined_real_neg
    use NoahmpIOVarType
    use NoahmpFatalMod, only : check_nc, NoahmpIO_abort
    ! GROPTION comes from URBPARM.TBL via urban_param_init, which NoahmpUrbanInit
@@ -65,6 +65,10 @@ contains
       logical :: do_urban, do_urban_gr, do_urban_nbs
       character(len=1)   :: lev_str
       character(len=512) :: filename
+      ! cold-seeded in-canyon NbS state on entry (see the TREEOPTION block below)
+      real(kind=kind_noahmp), allocatable :: s_tvg(:,:), s_tt(:,:), s_xxxvg(:,:), s_cmcg(:,:)
+      real(kind=kind_noahmp), allocatable :: s_flxhumvg(:,:), s_flxhumt(:,:)
+      real(kind=kind_noahmp), allocatable :: s_tvgl(:,:,:), s_smg(:,:,:)
 
       if (NoahmpIO%blkid == 0) then
          write (lev_str, '(I1.1)') NoahmpIO%LEVEL
@@ -296,6 +300,17 @@ contains
          ! spin-up branched into tree scenarios) restarts with the tree state
          ! cold-seeded by urban_var_init, and the warning below says so.
          if (do_urban_nbs) then
+            ! On entry this state is urban_var_init's cold seed, already set to
+            ! the sentinel by NoahmpUrbanInit on every cell this run does not
+            ! treat as urban. Keep that copy: the checkpoint stores the
+            ! sentinel on cells that were not urban when it was written, and
+            ! must neither hand it to a cell that is urban now (land input
+            ! changed between checkpoint and restart) nor restore tree state on
+            ! a cell that no longer is. See nbs_keep_seed.
+            s_tvg = NoahmpIO%tvg_urb2d ; s_tt = NoahmpIO%tt_urb2d
+            s_xxxvg = NoahmpIO%xxxvg_urb2d ; s_cmcg = NoahmpIO%cmcg_urb2d
+            s_flxhumvg = NoahmpIO%flxhumvg_urb2d ; s_flxhumt = NoahmpIO%flxhumt_urb2d
+            s_tvgl = NoahmpIO%tvgl_urb3d ; s_smg = NoahmpIO%smg_urb3d
             call get2d(ncid, "TVG_URB2D",      NoahmpIO%tvg_urb2d,      start, count, .false., nmiss)
             call get2d(ncid, "TT_URB2D",       NoahmpIO%tt_urb2d,       start, count, .false., nmiss)
             call get2d(ncid, "XXXVG_URB2D",    NoahmpIO%xxxvg_urb2d,    start, count, .false., nmiss)
@@ -304,6 +319,8 @@ contains
             call get2d(ncid, "FLXHUMT_URB2D",  NoahmpIO%flxhumt_urb2d,  start, count, .false., nmiss)
             call get3d(ncid, "TVGL_URB3D", NoahmpIO%tvgl_urb3d, start, count, NoahmpIO%NSOIL, .false., nmiss)
             call get3d(ncid, "SMG_URB3D",  NoahmpIO%smg_urb3d,  start, count, NoahmpIO%NSOIL, .false., nmiss)
+            call nbs_keep_seed(NoahmpIO, s_tvg, s_tt, s_xxxvg, s_cmcg, s_flxhumvg, s_flxhumt, &
+                               s_tvgl, s_smg)
          end if
 
          if (nmiss > 0 .and. .not. urban_missing_warned) then
@@ -323,6 +340,49 @@ contains
    end subroutine NoahmpReadRestart
 
    ! helpers
+
+   ! Reconcile restored in-canyon NbS state with the cells this run treats as
+   ! urban, cell by cell, using TVG_URB2D as the marker for all eight fields
+   ! (they are written and masked together). s_* hold the cold seed on entry
+   ! to NoahmpReadRestart, which is the sentinel exactly on non-urban cells.
+   !  - not urban now               -> sentinel (no stale restored tree state)
+   !  - urban now, sentinel in file -> keep the cold seed (cell became urban)
+   !  - otherwise                   -> the restored value (unchanged)
+   ! With an unchanged land mask neither branch fires, so restarts stay bitwise.
+   subroutine nbs_keep_seed(NoahmpIO, s_tvg, s_tt, s_xxxvg, s_cmcg, s_flxhumvg, s_flxhumt, &
+                            s_tvgl, s_smg)
+      type(NoahmpIO_type),    intent(inout) :: NoahmpIO
+      real(kind=kind_noahmp), intent(in)    :: s_tvg(:,:), s_tt(:,:), s_xxxvg(:,:), s_cmcg(:,:)
+      real(kind=kind_noahmp), intent(in)    :: s_flxhumvg(:,:), s_flxhumt(:,:)
+      real(kind=kind_noahmp), intent(in)    :: s_tvgl(:,:,:), s_smg(:,:,:)
+      integer :: i, j, i0, j0, ii, jj
+      i0 = lbound(NoahmpIO%tvg_urb2d, 1) - 1
+      j0 = lbound(NoahmpIO%tvg_urb2d, 2) - 1
+      do jj = 1, size(s_tvg, 2)
+         do ii = 1, size(s_tvg, 1)
+            i = i0 + ii ; j = j0 + jj
+            if ( s_tvg(ii,jj) == undefined_real_neg ) then
+               NoahmpIO%tvg_urb2d(i,j)      = undefined_real_neg
+               NoahmpIO%tt_urb2d(i,j)       = undefined_real_neg
+               NoahmpIO%xxxvg_urb2d(i,j)    = undefined_real_neg
+               NoahmpIO%cmcg_urb2d(i,j)     = undefined_real_neg
+               NoahmpIO%flxhumvg_urb2d(i,j) = undefined_real_neg
+               NoahmpIO%flxhumt_urb2d(i,j)  = undefined_real_neg
+               NoahmpIO%tvgl_urb3d(i,:,j)   = undefined_real_neg
+               NoahmpIO%smg_urb3d(i,:,j)    = undefined_real_neg
+            else if ( NoahmpIO%tvg_urb2d(i,j) == undefined_real_neg ) then
+               NoahmpIO%tvg_urb2d(i,j)      = s_tvg(ii,jj)
+               NoahmpIO%tt_urb2d(i,j)       = s_tt(ii,jj)
+               NoahmpIO%xxxvg_urb2d(i,j)    = s_xxxvg(ii,jj)
+               NoahmpIO%cmcg_urb2d(i,j)     = s_cmcg(ii,jj)
+               NoahmpIO%flxhumvg_urb2d(i,j) = s_flxhumvg(ii,jj)
+               NoahmpIO%flxhumt_urb2d(i,j)  = s_flxhumt(ii,jj)
+               NoahmpIO%tvgl_urb3d(i,:,j)   = s_tvgl(ii,:,jj)
+               NoahmpIO%smg_urb3d(i,:,j)    = s_smg(ii,:,jj)
+            end if
+         end do
+      end do
+   end subroutine nbs_keep_seed
 
    ! `nmiss`, where present, counts optional variables absent from the file and
    ! names each one once per process. Absent from every pre-existing call site,

@@ -59,6 +59,7 @@ module NoahmpUrbanDriverMainMod
                                  KIND_URBAN_REAL, ICATE,                    &
                                  TREEOPTION, groption, TTscheme,            &
                                  TS_SCHEME_DATA, ERF_NBS_NDIAG,             &
+                                 RTREE_TBL, LAI_TREE_TBL, LAI_VEG_TBL,      &
                                  ERF_NBS_QT, ERF_NBS_QVG,                   &
                                  distributed_aerodynamics_option,           &
                                  R_TBL, RW_TBL, SVF_TBL,                    &
@@ -200,6 +201,18 @@ contains
        if ( TREEOPTION == 1 .and. TTscheme /= 0 .and. TTscheme /= 1 ) then
           write(*,*) 'FATAL: URBPARM.TBL TTscheme must be 0 or 1, got ', TTscheme
           call NoahmpIO_abort()
+       endif
+       ! urban() divides by RTREE and by RTREE*LAI_TREE in the tree shortwave and
+       ! longwave terms, and TRANSP/STOMATAL by LAI_VEG/LAI_TREE, before any of
+       ! its later zero guards, so a zero entry gives 0/0 on that urban type.
+       if ( TREEOPTION == 1 ) then
+          if ( any(RTREE_TBL(1:ICATE) <= 0.0) .or. any(LAI_TREE_TBL(1:ICATE) <= 0.0) .or. &
+               any(LAI_VEG_TBL(1:ICATE) <= 0.0) ) then
+             write(*,*) 'FATAL: TREEOPTION = 1 needs RTREE, LAI_TREE and LAI_VEG > 0 for every'
+             write(*,*) '       urban category in URBPARM.TBL; got RTREE = ', RTREE_TBL(1:ICATE)
+             write(*,*) '       LAI_TREE = ', LAI_TREE_TBL(1:ICATE), ' LAI_VEG = ', LAI_VEG_TBL(1:ICATE)
+             call NoahmpIO_abort()
+          endif
        endif
        if ( distributed_aerodynamics_option ) then
           write(*,*) 'FATAL: slucm_distributed_drag is on, which this port does not support.'
