@@ -147,7 +147,7 @@ program test_io_restart_urban
              "cell urban now but not in the checkpoint keeps its cold seed (no sentinel)")
         call tio_expect(nbs_cell_is(blk, ib, j0, undefined_real_neg), &
              "cell urban in the checkpoint but not now comes back as the sentinel")
-        call tio_expect(blk%tvg_urb2d(ic, j0) == expr_r(232, ic-blk%XSTART+1, 1, 1), &
+        call tio_expect(blk%tvg_urb2d(ic, j0) == expr_r(232, ic-blk%XSTART+1, 0, 1), &
              "unchanged urban cell restores TVG_URB2D from the checkpoint")
         do k = 1, NSOIL
            call tio_expect(blk%smg_urb3d(ic, k, j0) == expr_r(239, ic-blk%XSTART+1, k, 1), &
