@@ -4,6 +4,7 @@ module NoahmpWriteLandMod
    use netcdf
    use NoahmpIOVarType
    use NoahmpFatalMod, only : check_nc, NoahmpIO_abort
+   use module_sf_urban, only : TREEOPTION
 
    implicit none
 
@@ -20,7 +21,9 @@ module NoahmpWriteLandMod
                              ecanxy, edirxy, etranxy, fsaxy, rs, z0, znt, &
                              ! urban tile diagnostics (SF_URBAN_PHYSICS > 0)
                              sh_urb, lh_urb, g_urb, rn_urb, ts_urb, &
-                             ust_urb, frc_urb, utype_urb, th2_urb, q2_urb
+                             ust_urb, frc_urb, utype_urb, th2_urb, q2_urb, &
+                             ! urban nature-based solutions (TREEOPTION == 1)
+                             tt_urb, tvg_urb, et_tree_urb, et_vg_urb
 
 contains
 
@@ -132,6 +135,14 @@ contains
             call check_nc(nf90_def_var(ncid, "UTYPE_URB2D", NF90_INT, (/nx, ny/), utype_urb), "def_var UTYPE_URB2D")
             call check_nc(nf90_def_var(ncid, "TH2_URB2D", NF90_FLOAT, (/nx, ny/), th2_urb), "def_var TH2_URB2D")
             call check_nc(nf90_def_var(ncid, "Q2_URB2D",  NF90_FLOAT, (/nx, ny/), q2_urb),  "def_var Q2_URB2D")
+            ! In-canyon trees and vegetated ground, only when they are on, so
+            ! an NbS-off run's land file is unchanged.
+            if ( TREEOPTION == 1 ) then
+               call check_nc(nf90_def_var(ncid, "TT_URB2D",      NF90_FLOAT, (/nx, ny/), tt_urb),      "def_var TT_URB2D")
+               call check_nc(nf90_def_var(ncid, "TVG_URB2D",     NF90_FLOAT, (/nx, ny/), tvg_urb),     "def_var TVG_URB2D")
+               call check_nc(nf90_def_var(ncid, "ET_TREE_URB2D", NF90_FLOAT, (/nx, ny/), et_tree_urb), "def_var ET_TREE_URB2D")
+               call check_nc(nf90_def_var(ncid, "ET_VG_URB2D",   NF90_FLOAT, (/nx, ny/), et_vg_urb),   "def_var ET_VG_URB2D")
+            end if
          end if
 
          call check_nc(nf90_enddef(ncid), "enddef")
@@ -205,6 +216,12 @@ contains
          call check_nc(nf90_put_var(ncid, utype_urb, NoahmpIO%utype_urb2d, start=start, count=count), "put_var UTYPE_URB2D")
          call check_nc(nf90_put_var(ncid, th2_urb, NoahmpIO%th2_urb2d, start=start, count=count), "put_var TH2_URB2D")
          call check_nc(nf90_put_var(ncid, q2_urb,  NoahmpIO%q2_urb2d,  start=start, count=count), "put_var Q2_URB2D")
+         if ( TREEOPTION == 1 ) then
+            call check_nc(nf90_put_var(ncid, tt_urb,      NoahmpIO%tt_urb2d,      start=start, count=count), "put_var TT_URB2D")
+            call check_nc(nf90_put_var(ncid, tvg_urb,     NoahmpIO%tvg_urb2d,     start=start, count=count), "put_var TVG_URB2D")
+            call check_nc(nf90_put_var(ncid, et_tree_urb, NoahmpIO%et_tree_urb2d, start=start, count=count), "put_var ET_TREE_URB2D")
+            call check_nc(nf90_put_var(ncid, et_vg_urb,   NoahmpIO%et_vg_urb2d,   start=start, count=count), "put_var ET_VG_URB2D")
+         end if
       end if
 
       if (NoahmpIO%blkid == (maxblocks-1)) then

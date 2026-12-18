@@ -63,7 +63,7 @@ endfunction()
 # CONFIG_INPUTS stages namelist.erf + NoahmpTable.TBL; call AFTER add_test().
 set(NOAHMP_TEST_ARTIFACTS_DIR ${CMAKE_CURRENT_BINARY_DIR}/artifacts)
 function(noahmp_test_workdir test_name)
-    cmake_parse_arguments(ARG "CONFIG_INPUTS;URBAN_INPUTS" "" "" ${ARGN})
+    cmake_parse_arguments(ARG "CONFIG_INPUTS;URBAN_INPUTS;NBS_URBAN_INPUTS" "" "" ${ARGN})
     set(_wd ${NOAHMP_TEST_ARTIFACTS_DIR}/${test_name})
     file(MAKE_DIRECTORY ${_wd})
     if(ARG_CONFIG_INPUTS)
@@ -79,6 +79,26 @@ function(noahmp_test_workdir test_name)
         # NoahmpTable.TBL, so FOLLOW_SYMLINK_CHAIN again.
         file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/../URBPARM.TBL
              DESTINATION ${_wd} FOLLOW_SYMLINK_CHAIN)
+    endif()
+    if(ARG_NBS_URBAN_INPUTS)
+        # Same table with the urban nature-based solutions switched on:
+        # in-canyon trees + vegetated ground (TREEOPTION = 1) and green roofs
+        # (GROPTION = 1) over half of each roof (FGR = 0.5; at the shipped
+        # FGR = 0.0 the green-roof column is solved but weighted out).
+        # Each substitution is checked, so a table edit that moves a key
+        # fails the configure step instead of silently testing NbS-off.
+        file(READ ${CMAKE_CURRENT_SOURCE_DIR}/../URBPARM.TBL _tbl)
+        foreach(_kv "TREEOPTION: 0|TREEOPTION: 1" "GROPTION: 0|GROPTION: 1" "FGR: 0.0|FGR: 0.5")
+            string(REPLACE "|" ";" _kv ${_kv})
+            list(GET _kv 0 _from)
+            list(GET _kv 1 _to)
+            string(FIND "${_tbl}" "\n${_from}\n" _at)
+            if(_at EQUAL -1)
+                message(FATAL_ERROR "NbS URBPARM.TBL staging: line '${_from}' not found")
+            endif()
+            string(REPLACE "\n${_from}\n" "\n${_to}\n" _tbl "${_tbl}")
+        endforeach()
+        file(WRITE ${_wd}/URBPARM.TBL "${_tbl}")
     endif()
     set_tests_properties(${test_name} PROPERTIES WORKING_DIRECTORY ${_wd})
 endfunction()
@@ -147,6 +167,13 @@ add_test(NAME urban_column_momentum  COMMAND test_urban_column momentum)
 add_test(NAME urban_column_refheight    COMMAND test_urban_column refheight)
 add_test(NAME urban_column_ah_isolation COMMAND test_urban_column ah_isolation)
 add_test(NAME urban_column_sfclayrev    COMMAND test_urban_column sfclayrev)
+# Urban nature-based solutions (TREEOPTION = 1, GROPTION = 1; NBS_URBAN_INPUTS
+# stages the switched-on table). Canyon energy and vegetated-ground water
+# closure, a seeded-defect arm that must be caught, and a split-run restart
+# continuity check through urban()'s INOUT state.
+add_test(NAME urban_column_nbs_closure  COMMAND test_urban_column nbs_closure)
+add_test(NAME urban_column_nbs_mutation COMMAND test_urban_column nbs_mutation)
+add_test(NAME urban_column_nbs_restart  COMMAND test_urban_column nbs_restart)
 # The ZA <= ZDC+Z0C+2 guard (module_sf_urban.F90:989) must terminate the run.
 # wrf_error_fatal uses `error stop`, so detect by OUTPUT rather than exit code,
 # as the other expected-abort cases here do -- stricter than WILL_FAIL, since it
@@ -229,6 +256,10 @@ add_test(NAME io_driver COMMAND test_io_driver)
 # (CONFIG_INPUTS). A single scenario can be run for debugging: `... <name>`.
 noahmp_add_io_test(test_io_restart_step)
 add_test(NAME io_restart_step COMMAND test_io_restart_step all)
+# Same continuous-vs-restarted comparison through NoahmpDriverMain and the real
+# restart writer/reader, with the urban NbS on (needs the NbS table, so its own
+# working directory; "all" keeps the shipped table).
+add_test(NAME io_restart_step_urban_nbs COMMAND test_io_restart_step urban_nbs)
 
 # Urban (SLUCM) checkpoint set. urban_var_init writes most urban state
 # UNCONDITIONALLY -- only part of it sits inside its `IF (.not.restart)` guard --
@@ -242,6 +273,8 @@ add_test(NAME io_restart_step COMMAND test_io_restart_step all)
 noahmp_add_io_test(test_io_restart_urban)
 add_test(NAME io_restart_urban_roundtrip COMMAND test_io_restart_urban roundtrip)
 add_test(NAME io_restart_urban_greenroof COMMAND test_io_restart_urban greenroof)
+add_test(NAME io_restart_urban_nbs       COMMAND test_io_restart_urban nbs)
+add_test(NAME io_restart_urban_nbs_mask  COMMAND test_io_restart_urban nbs_mask)
 add_test(NAME io_restart_urban_gate      COMMAND test_io_restart_urban gate)
 add_test(NAME io_restart_urban_legacy    COMMAND test_io_restart_urban legacy)
 add_test(NAME io_restart_urban_qc        COMMAND test_io_restart_urban qc_preserve)
@@ -276,13 +309,16 @@ set_tests_properties(io_abort_direct PROPERTIES
 
 # Give every test its own artifacts/<name>/ working dir. Runs after add_test();
 # the test list comes from the TESTS property so it never drifts.
-set(NOAHMP_CONFIG_INPUT_TESTS config_smoke io_driver io_driver_cpp io_restart_step)
+set(NOAHMP_CONFIG_INPUT_TESTS config_smoke io_driver io_driver_cpp io_restart_step
+                              io_restart_step_urban_nbs)
 set(NOAHMP_URBAN_INPUT_TESTS  urban_column_closure urban_column_mutation
                               urban_column_frc urban_column_momentum
                               urban_column_refheight urban_column_ah_isolation
                               urban_column_sfclayrev urban_column_zaguard
                               urban_column_z0hcguard io_restart_step
                               io_restart_urban_qc)
+set(NOAHMP_NBS_URBAN_INPUT_TESTS urban_column_nbs_closure urban_column_nbs_mutation
+                                 urban_column_nbs_restart io_restart_step_urban_nbs)
 get_property(_noahmp_tests DIRECTORY PROPERTY TESTS)
 foreach(t ${_noahmp_tests})
     set(_wd_args "")
@@ -291,6 +327,9 @@ foreach(t ${_noahmp_tests})
     endif()
     if(t IN_LIST NOAHMP_URBAN_INPUT_TESTS)
         list(APPEND _wd_args URBAN_INPUTS)
+    endif()
+    if(t IN_LIST NOAHMP_NBS_URBAN_INPUT_TESTS)
+        list(APPEND _wd_args NBS_URBAN_INPUTS)
     endif()
     noahmp_test_workdir(${t} ${_wd_args})
 endforeach()

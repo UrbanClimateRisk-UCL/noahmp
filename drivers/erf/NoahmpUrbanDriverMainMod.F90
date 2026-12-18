@@ -35,14 +35,18 @@ module NoahmpUrbanDriverMainMod
 !  from the registry-generated grid struct) this driver takes NoahmpIO alone,
 !  matching the calling convention of every other module in drivers/erf/.
 !
-!  Scoped-out options (dev/plan-slucm-coupling.md Phase 2 item 4 and risk 7.7).
-!  Nine arrays that WRF passes into urban() have no home in NoahmpIOVarType --
-!  the in-canyon vegetation/tree set (tvg, tt, xxxvg, tvgl, smg, cmcg, flxhumvg,
-!  flxhumt) and lf_urb2d_s. They are prognostic only under TREEOPTION == 1, and
-!  lf_urb2d_s/z0_urb2d only under distributed aerodynamics. Rather than widen
-!  the ABI for options we do not ship, they are carried as scratch here and
-!  NoahmpUrbanInit aborts unless TREEOPTION, GROPTION and slucm_distributed_drag
-!  are all off. Promote them to NoahmpIOVarType before enabling those options.
+!  Urban nature-based solutions (TREEOPTION == 1: in-canyon trees and vegetated
+!  ground; GROPTION == 1: green roofs). The eight in-canyon state arrays (tvg,
+!  tt, xxxvg, cmcg, flxhumvg, flxhumt, and per road layer tvgl, smg) are
+!  NoahmpIO members (the coupled contract in NoahmpIO.H-mc), seeded by
+!  urban_var_init, carried across steps here and across restarts by
+!  NoahmpWrite/ReadRestartMod. The green-roof state was already in NoahmpIO.
+!  With TREEOPTION == 0 the tree set stays at the undefined sentinel and urban()
+!  is handed the same placeholder values as before, so results are unchanged.
+!
+!  Scoped-out option (dev/plan-slucm-coupling.md risk 7.7): distributed
+!  aerodynamics (slucm_distributed_drag) needs lf_urb2d_s / z0_urb2d, which have
+!  no home in NoahmpIOVarType; NoahmpUrbanInit aborts if it is on.
 !--------------------------------------------------------------------------
 
   use ieee_arithmetic,    only : ieee_is_finite
@@ -53,7 +57,10 @@ module NoahmpUrbanDriverMainMod
   use NoahmpUrbanShimMod, only : KARMAN, CP, piconst
   use module_sf_urban,    only : urban, urban_param_init, urban_var_init,   &
                                  KIND_URBAN_REAL, ICATE,                    &
-                                 TREEOPTION, groption,                      &
+                                 TREEOPTION, groption, TTscheme,            &
+                                 TS_SCHEME_DATA, ERF_NBS_NDIAG,             &
+                                 RTREE_TBL, LAI_TREE_TBL, LAI_VEG_TBL,      &
+                                 ERF_NBS_QT, ERF_NBS_QVG,                   &
                                  distributed_aerodynamics_option,           &
                                  R_TBL, RW_TBL, SVF_TBL,                    &
                                  EPSR_TBL, EPSB_TBL, EPSG_TBL,              &
@@ -116,13 +123,11 @@ contains
     ! every slice below is contiguous.
     integer, parameter :: NMAP     = 1    ! stand-in for every urban_map_* extent
     integer, parameter :: NSCR_MAP = 27   ! BEP-shaped slots  (i, 1:NMAP,  j)
-    integer, parameter :: NSCR_2D  = 10   ! plain 2-D slots   (i,          j)
-    integer, parameter :: NSCR_SL  = 2    ! soil-layer slots  (i, 1:NSOIL, j)
+    integer, parameter :: NSCR_2D  = 4    ! plain 2-D slots   (i,          j)
     integer, parameter :: NSCR_K   = 14   ! BEP column slots  (i, kms:kme, j)
 
     real(kind=kind_noahmp), allocatable :: SMAP(:,:,:,:)
     real(kind=kind_noahmp), allocatable :: S2D (:,:,:)
-    real(kind=kind_noahmp), allocatable :: SSL (:,:,:,:)
     real(kind=kind_noahmp), allocatable :: SK  (:,:,:,:)
 
     if ( NoahmpIO%SF_URBAN_PHYSICS /= 1 ) return
@@ -173,20 +178,42 @@ contains
        urban_param_init_done = .true.
 
        ! ---------------------------------------------------------------
-       ! Guard 3: the option set this port supports. TREEOPTION == 1 and
-       ! GROPTION == 1 need nine urban state arrays that NoahmpIOVarType does
-       ! not declare (see the module header), and the distributed-drag path
-       ! needs lf_urb2d_s / z0_urb2d. All three default to off in URBPARM.TBL.
+       ! Guard 3: the option set this port supports. TREEOPTION and GROPTION
+       ! are each 0 or 1 (the NbS state is carried in NoahmpIO, see the module
+       ! header). TREEOPTION == 1 is supported only with the multi-layer
+       ! surface-temperature scheme (TS_SCHEME = 1, the shipped default): the
+       ! upstream force-restore path for trees is marked unfinished ("to be
+       ! fixed", 2026-01-21) and never updates the vegetated-ground state. The
+       ! distributed-drag path needs lf_urb2d_s / z0_urb2d, which are not carried.
        ! ---------------------------------------------------------------
-       if ( TREEOPTION == 1 ) then
-          write(*,*) 'FATAL: URBPARM.TBL sets TREEOPTION = 1, which this port does not support.'
-          write(*,*) '       The in-canyon tree/vegetation state (tvg/tt/xxxvg/tvgl/smg/cmcg/'
-          write(*,*) '       flxhumvg/flxhumt) is not carried in NoahmpIOVarType.'
+       if ( TREEOPTION /= 0 .and. TREEOPTION /= 1 ) then
+          write(*,*) 'FATAL: URBPARM.TBL TREEOPTION must be 0 or 1, got ', TREEOPTION
           call NoahmpIO_abort()
        endif
-       if ( groption == 1 ) then
-          write(*,*) 'FATAL: URBPARM.TBL sets GROPTION = 1 (green roof), which this port does not support.'
+       if ( groption /= 0 .and. groption /= 1 ) then
+          write(*,*) 'FATAL: URBPARM.TBL GROPTION must be 0 or 1, got ', groption
           call NoahmpIO_abort()
+       endif
+       if ( TREEOPTION == 1 .and. TS_SCHEME_DATA /= 1 ) then
+          write(*,*) 'FATAL: TREEOPTION = 1 requires TS_SCHEME = 1 in URBPARM.TBL, got ', TS_SCHEME_DATA
+          call NoahmpIO_abort()
+       endif
+       if ( TREEOPTION == 1 .and. TTscheme /= 0 .and. TTscheme /= 1 ) then
+          write(*,*) 'FATAL: URBPARM.TBL TTscheme must be 0 or 1, got ', TTscheme
+          call NoahmpIO_abort()
+       endif
+       ! urban() divides by RTREE and by RTREE*LAI_TREE in the tree shortwave and
+       ! longwave terms, and TRANSP/STOMATAL by LAI_VEG/LAI_TREE, before any of
+       ! its later zero guards, so a zero entry gives 0/0 on that urban type.
+       if ( TREEOPTION == 1 ) then
+          ! written as .not.(x > 0) so a NaN entry is rejected too
+          if ( .not. ( all(RTREE_TBL(1:ICATE) > 0.0) .and. all(LAI_TREE_TBL(1:ICATE) > 0.0) .and. &
+                       all(LAI_VEG_TBL(1:ICATE) > 0.0) ) ) then
+             write(*,*) 'FATAL: TREEOPTION = 1 needs finite RTREE, LAI_TREE, LAI_VEG > 0 for every'
+             write(*,*) '       urban category in URBPARM.TBL; got RTREE = ', RTREE_TBL(1:ICATE)
+             write(*,*) '       LAI_TREE = ', LAI_TREE_TBL(1:ICATE), ' LAI_VEG = ', LAI_VEG_TBL(1:ICATE)
+             call NoahmpIO_abort()
+          endif
        endif
        if ( distributed_aerodynamics_option ) then
           write(*,*) 'FATAL: slucm_distributed_drag is on, which this port does not support.'
@@ -206,7 +233,6 @@ contains
     ! ------------------------------------------------------------------
     allocate(SMAP(ITS:ITE, 1:NMAP,  JTS:JTE, NSCR_MAP)) ; SMAP = 0.0
     allocate(S2D (ITS:ITE,          JTS:JTE, NSCR_2D )) ; S2D  = 0.0
-    allocate(SSL (ITS:ITE, 1:NSOIL, JTS:JTE, NSCR_SL )) ; SSL  = 0.0
     allocate(SK  (ITS:ITE, KMS:KME, JTS:JTE, NSCR_K  )) ; SK   = 0.0
 
     call urban_var_init(NoahmpIO%ISURBAN_TABLE,                                             & ! in
@@ -249,15 +275,50 @@ contains
                         NoahmpIO%drelr_urb2d, NoahmpIO%drelb_urb2d, NoahmpIO%drelg_urb2d,   &
                         NoahmpIO%flxhumr_urb2d, NoahmpIO%flxhumb_urb2d,                     &
                         NoahmpIO%flxhumg_urb2d,                                             &
-                        S2D(:,:,5), S2D(:,:,6), SSL(:,:,:,1), SSL(:,:,:,2), S2D(:,:,7),     & ! tvg/xxxvg/tvgl/smg/tt
-                        S2D(:,:,8), S2D(:,:,9), S2D(:,:,10),                                & ! cmcg/flxhumvg/flxhumt
+                        NoahmpIO%tvg_urb2d, NoahmpIO%xxxvg_urb2d,                           & ! in-canyon NbS state
+                        NoahmpIO%tvgl_urb3d, NoahmpIO%smg_urb3d, NoahmpIO%tt_urb2d,         &
+                        NoahmpIO%cmcg_urb2d, NoahmpIO%flxhumvg_urb2d,                       &
+                        NoahmpIO%flxhumt_urb2d,                                             &
                         SK(:,:,:, 1), SK(:,:,:, 2), SK(:,:,:, 3), SK(:,:,:, 4),             & ! a_u/a_v/a_t/a_q_bep
                         SK(:,:,:, 5), SK(:,:,:, 6), SK(:,:,:, 7),                           & ! a_e/b_u/b_v_bep
                         SK(:,:,:, 8), SK(:,:,:, 9), SK(:,:,:,10), SK(:,:,:,11),             & ! b_t/b_q/b_e/dlg_bep
                         SK(:,:,:,12), SK(:,:,:,13), SK(:,:,:,14),                           & ! dl_u/sf/vl_bep
                         NoahmpIO%frc_urb2d, NoahmpIO%utype_urb2d, NoahmpIO%USE_WUDAPT_LCZ)
 
-    deallocate(SMAP, S2D, SSL, SK)
+    deallocate(SMAP, S2D, SK)
+
+    ! urban_var_init seeds the in-canyon NbS state on a cold start whatever
+    ! TREEOPTION is. With trees off, put it back to the sentinel so outputs and
+    ! restart files show it as absent rather than as a frozen cold-start value.
+    if ( TREEOPTION /= 1 ) then
+       NoahmpIO%tvg_urb2d      = undefined_real_neg
+       NoahmpIO%tt_urb2d       = undefined_real_neg
+       NoahmpIO%xxxvg_urb2d    = undefined_real_neg
+       NoahmpIO%cmcg_urb2d     = undefined_real_neg
+       NoahmpIO%flxhumvg_urb2d = undefined_real_neg
+       NoahmpIO%flxhumt_urb2d  = undefined_real_neg
+       NoahmpIO%tvgl_urb3d     = undefined_real_neg
+       NoahmpIO%smg_urb3d      = undefined_real_neg
+    else
+       ! urban_var_init seeds the tree/vegetated-ground state on every cell,
+       ! rural ones included. Cells urban() never visits keep the sentinel, so
+       ! the plotted tree and vegetated-ground temperatures are absent off the
+       ! urban tile rather than frozen at the cold-start skin temperature.
+       do J = JTS, JTE
+          do I = ITS, ITE
+             if ( is_urban_vegtype(NoahmpIO, I, J) .and. &
+                  NoahmpIO%frc_urb2d(I,J) > 0.0_kind_noahmp ) cycle
+             NoahmpIO%tvg_urb2d(I,J)      = undefined_real_neg
+             NoahmpIO%tt_urb2d(I,J)       = undefined_real_neg
+             NoahmpIO%xxxvg_urb2d(I,J)    = undefined_real_neg
+             NoahmpIO%cmcg_urb2d(I,J)     = undefined_real_neg
+             NoahmpIO%flxhumvg_urb2d(I,J) = undefined_real_neg
+             NoahmpIO%flxhumt_urb2d(I,J)  = undefined_real_neg
+             NoahmpIO%tvgl_urb3d(I,:,J)   = undefined_real_neg
+             NoahmpIO%smg_urb3d(I,:,J)    = undefined_real_neg
+          enddo
+       enddo
+    endif
 
     ! urban_var_init sets QC_URB2D = 0.01 outside its own `IF (.not.restart)`
     ! guard, so on restart it would clobber the restored canyon humidity.
@@ -318,9 +379,10 @@ contains
     real(kind=kind_noahmp), allocatable :: TRL_URB(:), TBL_URB(:), TGL_URB(:)
     real(kind=kind_noahmp), allocatable :: TGRL_URB(:), SMR_URB(:)
 
-    ! --- scoped-out state: TREEOPTION/GROPTION only (see module header) -----
+    ! --- in-canyon NbS state (TREEOPTION == 1; placeholders otherwise) -------
     real(kind=kind_noahmp) :: TVG_URB, TT_URB, XXXVG_URB, CMCG_URB
     real(kind=kind_noahmp) :: FLXHUMVG_URB, FLXHUMT_URB
+    real(kind=kind_noahmp) :: NBS_DIAG(ERF_NBS_NDIAG)
     real(kind=kind_noahmp) :: LF_URB_S, Z0_URB, VEGFRAC
     real(kind=kind_noahmp), allocatable :: TVGL_URB(:), SMG_URB(:)
 
@@ -410,18 +472,7 @@ contains
     JLOOP : do J = JTS, JTE
     ILOOP : do I = ITS, ITE
 
-      if ( NoahmpIO%IVGTYP(I,J) == NoahmpIO%ISURBAN_TABLE .or. &
-           NoahmpIO%IVGTYP(I,J) == NoahmpIO%LCZ_1_TABLE   .or. &
-           NoahmpIO%IVGTYP(I,J) == NoahmpIO%LCZ_2_TABLE   .or. &
-           NoahmpIO%IVGTYP(I,J) == NoahmpIO%LCZ_3_TABLE   .or. &
-           NoahmpIO%IVGTYP(I,J) == NoahmpIO%LCZ_4_TABLE   .or. &
-           NoahmpIO%IVGTYP(I,J) == NoahmpIO%LCZ_5_TABLE   .or. &
-           NoahmpIO%IVGTYP(I,J) == NoahmpIO%LCZ_6_TABLE   .or. &
-           NoahmpIO%IVGTYP(I,J) == NoahmpIO%LCZ_7_TABLE   .or. &
-           NoahmpIO%IVGTYP(I,J) == NoahmpIO%LCZ_8_TABLE   .or. &
-           NoahmpIO%IVGTYP(I,J) == NoahmpIO%LCZ_9_TABLE   .or. &
-           NoahmpIO%IVGTYP(I,J) == NoahmpIO%LCZ_10_TABLE  .or. &
-           NoahmpIO%IVGTYP(I,J) == NoahmpIO%LCZ_11_TABLE ) then
+      if ( is_urban_vegtype(NoahmpIO, I, J) ) then
 
         ! Preserve an explicit zero urban fraction without calling urban() or
         ! touching the rural tile outputs.
@@ -511,20 +562,35 @@ contains
         XXXG_URB = NoahmpIO%xxxg_urb2d(I,J)
         XXXC_URB = NoahmpIO%xxxc_urb2d(I,J)
 
-        ! Scoped-out in-canyon vegetation/tree state. urban() copies these into
-        ! its *P prologue unconditionally, so they must be *defined*; with
-        ! TREEOPTION == 0 (asserted in NoahmpUrbanInit) nothing downstream reads
-        ! the results, which are discarded below.
-        TVG_URB      = TG_URB
-        TT_URB       = TC_URB
-        XXXVG_URB    = XXXG_URB
-        CMCG_URB     = 0.0
-        FLXHUMVG_URB = 0.0
-        FLXHUMT_URB  = 0.0
-        do K = 1, NSOIL
-          TVGL_URB(K) = TGL_URB(K)
-          SMG_URB (K) = SMR_URB(K)
-        enddo
+        ! In-canyon vegetation/tree state. With TREEOPTION == 1 it is
+        ! prognostic and comes from NoahmpIO. Otherwise urban() still copies it
+        ! into its *P prologue, so it must be *defined*: hand it the same
+        ! placeholders as before the promotion (nothing downstream reads the
+        ! results, which are discarded below), keeping TREEOPTION == 0 runs
+        ! bit-identical.
+        if ( TREEOPTION == 1 ) then
+           TVG_URB      = NoahmpIO%tvg_urb2d     (I,J)
+           TT_URB       = NoahmpIO%tt_urb2d      (I,J)
+           XXXVG_URB    = NoahmpIO%xxxvg_urb2d   (I,J)
+           CMCG_URB     = NoahmpIO%cmcg_urb2d    (I,J)
+           FLXHUMVG_URB = NoahmpIO%flxhumvg_urb2d(I,J)
+           FLXHUMT_URB  = NoahmpIO%flxhumt_urb2d (I,J)
+           do K = 1, NSOIL
+             TVGL_URB(K) = NoahmpIO%tvgl_urb3d(I,K,J)
+             SMG_URB (K) = NoahmpIO%smg_urb3d (I,K,J)
+           enddo
+        else
+           TVG_URB      = TG_URB
+           TT_URB       = TC_URB
+           XXXVG_URB    = XXXG_URB
+           CMCG_URB     = 0.0
+           FLXHUMVG_URB = 0.0
+           FLXHUMT_URB  = 0.0
+           do K = 1, NSOIL
+             TVGL_URB(K) = TGL_URB(K)
+             SMG_URB (K) = SMR_URB(K)
+           enddo
+        endif
         LF_URB_S = 0.0   ! distributed aerodynamics only
         Z0_URB   = 0.0   ! distributed aerodynamics only
         VEGFRAC  = NoahmpIO%VEGFRA(I,J) / 100.0
@@ -618,7 +684,7 @@ contains
               DRELG_URB, FLXHUMR_URB, FLXHUMB_URB, FLXHUMG_URB,                           &
               TVG_URB, TT_URB, XXXVG_URB, TVGL_URB, SMG_URB, CMCG_URB,                    &
               FLXHUMVG_URB, FLXHUMT_URB,                                                  &
-              LF_URB_S, Z0_URB, VEGFRAC)
+              LF_URB_S, Z0_URB, VEGFRAC, NBS_DIAG)
 
         FRC = NoahmpIO%frc_urb2d(I,J)
 
@@ -756,6 +822,26 @@ contains
           NoahmpIO%tgrl_urb3d(I,K,J) = TGRL_URB(K)
         enddo
 
+        if ( TREEOPTION == 1 ) then
+           NoahmpIO%tvg_urb2d     (I,J) = TVG_URB
+           NoahmpIO%tt_urb2d      (I,J) = TT_URB
+           NoahmpIO%xxxvg_urb2d   (I,J) = XXXVG_URB
+           NoahmpIO%cmcg_urb2d    (I,J) = CMCG_URB
+           NoahmpIO%flxhumvg_urb2d(I,J) = FLXHUMVG_URB
+           NoahmpIO%flxhumt_urb2d (I,J) = FLXHUMT_URB
+           do K = 1, NSOIL
+             NoahmpIO%tvgl_urb3d(I,K,J) = TVGL_URB(K)
+             NoahmpIO%smg_urb3d (I,K,J) = SMG_URB (K)
+           enddo
+           ! Tree transpiration and vegetated-ground evapotranspiration as
+           ! mass fluxes per unit urban-tile plan area: the tree and ground
+           ! terms of urban()'s FLXHUM aggregation times air density, the same
+           ! conversion urban() applies for LH_KINEMATIC (so they sum, with the
+           ! roof/wall/road terms, to the tile's QFX contribution).
+           NoahmpIO%et_tree_urb2d(I,J) = RHOO_URB * NBS_DIAG(ERF_NBS_QT)
+           NoahmpIO%et_vg_urb2d  (I,J) = RHOO_URB * NBS_DIAG(ERF_NBS_QVG)
+        endif
+
         NoahmpIO%xxxr_urb2d(I,J) = XXXR_URB
         NoahmpIO%xxxb_urb2d(I,J) = XXXB_URB
         NoahmpIO%xxxg_urb2d(I,J) = XXXG_URB
@@ -805,6 +891,25 @@ contains
 ! sensible-heat-only urban state (UST_IN, SH_IN) rather than WRF's iterative
 ! bulk-Richardson solver.
 !==============================================================================
+
+  ! The vegetation types the urban driver hands to urban(): the MODIS urban
+  ! class and the eleven WUDAPT LCZ classes (frc_urb2d > 0 is tested apart).
+  pure logical function is_urban_vegtype(NoahmpIO, I, J)
+    type(NoahmpIO_type), intent(in) :: NoahmpIO
+    integer,             intent(in) :: I, J
+    is_urban_vegtype = ( NoahmpIO%IVGTYP(I,J) == NoahmpIO%ISURBAN_TABLE .or. &
+                         NoahmpIO%IVGTYP(I,J) == NoahmpIO%LCZ_1_TABLE   .or. &
+                         NoahmpIO%IVGTYP(I,J) == NoahmpIO%LCZ_2_TABLE   .or. &
+                         NoahmpIO%IVGTYP(I,J) == NoahmpIO%LCZ_3_TABLE   .or. &
+                         NoahmpIO%IVGTYP(I,J) == NoahmpIO%LCZ_4_TABLE   .or. &
+                         NoahmpIO%IVGTYP(I,J) == NoahmpIO%LCZ_5_TABLE   .or. &
+                         NoahmpIO%IVGTYP(I,J) == NoahmpIO%LCZ_6_TABLE   .or. &
+                         NoahmpIO%IVGTYP(I,J) == NoahmpIO%LCZ_7_TABLE   .or. &
+                         NoahmpIO%IVGTYP(I,J) == NoahmpIO%LCZ_8_TABLE   .or. &
+                         NoahmpIO%IVGTYP(I,J) == NoahmpIO%LCZ_9_TABLE   .or. &
+                         NoahmpIO%IVGTYP(I,J) == NoahmpIO%LCZ_10_TABLE  .or. &
+                         NoahmpIO%IVGTYP(I,J) == NoahmpIO%LCZ_11_TABLE )
+  end function is_urban_vegtype
 
   pure subroutine compute_sfclayrev_chs_chs2(ZA, TA, RHOO, UST_IN, SH_IN, CHS_OUT, CHS2_OUT)
 

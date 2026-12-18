@@ -7,6 +7,11 @@
 !                    Identify it by content:
 !                      lines : 5620
 !                      md5   : ad16e13c8f24b30c9fa815fe10702db1
+!                    Identified 2026-12-17: byte-identical to wrf-model/WRF
+!                    `develop` at 8fa379b4 (PR #2329, 2026-05-20), i.e. the
+!                    urban-NbS code of PR #2272 plus the fixes of PRs #2312
+!                    and #2329. chenghaow/WRF d32be1f (2026-01-22) equals the
+!                    PR #2272 version and is therefore older than this file.
 !                    Post-v4.7.1 development snapshot: it carries the
 !                    "urban-nbs" in-canyon tree/vegetation additions
 !                    (Yuqi Huang, 2024/07), the TREEOPTION/GROPTION code
@@ -58,6 +63,45 @@ use NoahmpUrbanShimMod, only : wrf_message, wrf_error_fatal, piconst
    CHARACTER(LEN=4)                :: LU_DATA_TYPE
 
    INTEGER                         :: ICATE
+
+! ERF: layout of urban()'s optional ERF_NBS_DIAG output (TREEOPTION == 1 only;
+! ERF: all zero otherwise). Diagnostics for NoahmpUrbanDriverMain's plot fields
+! ERF: and for tests/test_urban_column.F90's canyon budgets; no physics reads them.
+! ERF:  1 QT    tree term of FLXHUM, per urban plan area     [kg kg-1 m s-1]
+! ERF:  2 QVG   vegetated-ground term of FLXHUM, same basis  [kg kg-1 m s-1]
+! ERF:  3 THT   tree term of FLXTH, same basis               [K m s-1]
+! ERF:  4 RNT   tree net radiation in SNET+LNET, same basis  [W m-2]
+! ERF:  5..12 vegetated-ground water over this step, per unit vegetated-ground
+! ERF:        area [m of water], all from urban()'s final iteration:
+! ERF:  5 W_IN    rain (plus dew) handed to SMFLX
+! ERF:  6 W_EVAP  bare-soil + canopy evaporation + ground-vegetation transpiration
+! ERF:  7 W_ROOT  tree root uptake (SROOTP) removed by SMFLX
+! ERF:  8 W_RUN   RUNOFF1 + RUNOFF2 (rates x DELT) + RUNOFF3 from SMFLX
+! ERF:  9 W_CLMP  water added by the [SMCWLT, SMCMAX] clamps on SMGP and SMG,
+! ERF:          by SSTEP's 0.07 floor on the solved soil moisture and by its
+! ERF:          clipping of negative intercepted water to zero
+! ERF: 10 W_S0    soil + intercepted water on entry: SUM(SMG*DZVG) + CMCG
+! ERF: 11 W_S1    the same on exit
+! ERF: 12 W_TREE  tree transpiration over the step, per vegetated-ground area
+! ERF: 13 W_BOT   bottom-layer (NVG) root uptake + transpiration that urban()
+! ERF:          computes but SSTEP never removes (it solves layers 1..NVG-1);
+! ERF:          W_EVAP and W_ROOT above cover layers 1..NVG-1 only
+! ERF: 14 W_SRT   water SRT creates: an intermediate layer's gravitational
+! ERF:          drainage WCND2 enters the layer below but is not taken out of
+! ERF:          it (upstream; reported, not changed)
+   INTEGER, PARAMETER :: ERF_NBS_NDIAG = 14
+   INTEGER, PARAMETER :: ERF_NBS_QT = 1, ERF_NBS_QVG = 2, ERF_NBS_THT = 3, ERF_NBS_RNT = 4
+   INTEGER, PARAMETER :: ERF_NBS_W_IN = 5, ERF_NBS_W_EVAP = 6, ERF_NBS_W_ROOT = 7
+   INTEGER, PARAMETER :: ERF_NBS_W_RUN = 8, ERF_NBS_W_CLMP = 9, ERF_NBS_W_S0 = 10
+   INTEGER, PARAMETER :: ERF_NBS_W_S1 = 11, ERF_NBS_W_TREE = 12, ERF_NBS_W_BOT = 13
+   INTEGER, PARAMETER :: ERF_NBS_W_SRT = 14
+! ERF: water SSTEP adds by flooring the solved soil moisture at 0.07 and by
+! ERF: clipping negative intercepted water to zero [m]. Reset
+! ERF: and set by every SSTEP call and read straight after the vegetated-ground
+! ERF: one (diagnostics only; never feeds back into the physics).
+   REAL, PRIVATE :: ERF_SSTEP_FLOOR = 0.
+! ERF: likewise for SRT's unbalanced drainage (DT * WCND2 of layers 2..NSOIL-2) [m]
+   REAL, PRIVATE :: ERF_SRT_GAIN = 0.
 
 ! ERF: optional canopy roughness scale multipliers (default 1.0 = unmodified URBPARM.TBL).
    REAL                            :: URBAN_Z0C_SCALE  = 1.0
@@ -382,9 +426,14 @@ use NoahmpUrbanShimMod, only : wrf_message, wrf_error_fatal, piconst
                     CMCR,TGR,TGRL,SMR,CMGR_URB,CHGR_URB,jmonth,       & ! H
                     DRELR,DRELB,DRELG,FLXHUMR,FLXHUMB,FLXHUMG,        &
 	                 TVG,TT,XXXVG,TVGL,SMG,CMCG,FLXHUMVG,FLXHUMT,      & ! H (add in urban-nbs)
-                    lf_urb_s, z0_urb, vegfrac_in                      & ! I (distributed aerodynamics)
+                    lf_urb_s, z0_urb, vegfrac_in,                     & ! I (distributed aerodynamics)
+                    ERF_NBS_DIAG                                      & ! ERF: O, optional diagnostics
                     )
    IMPLICIT NONE
+! ERF: optional diagnostics (layout at the ERF_NBS_* parameters above), plus the
+! ERF: locals that collect them. Write-only: nothing in urban() reads them back.
+   REAL, OPTIONAL, INTENT(OUT) :: ERF_NBS_DIAG(:)
+   REAL :: ERF_NBSD(ERF_NBS_NDIAG), ERF_SMG_RAW(4), ERF_SMGP_IN(4), ERF_PRCP_STEP
 
    REAL, PARAMETER    :: CP=0.24          ! heat capacity of dry air  [cgs unit]  ! cal/g/c
    REAL, PARAMETER    :: EL=583.          ! latent heat of vaporization [cgs unit]  ! cal/g
@@ -1079,7 +1128,12 @@ use NoahmpUrbanShimMod, only : wrf_message, wrf_error_fatal, piconst
 ! ERF: SROOT (root water uptake) is likewise undefined here -- upstream zeroes
 ! ERF: it further down, after this prologue -- so zero it before the copy.
    SROOT  = 0.0
-   SROOTP = SROOT																
+   SROOTP = SROOT
+! ERF: diagnostics only (see ERF_NBS_DIAG); defined on every path.
+   ERF_NBSD      = 0.0
+   ERF_SMGP_IN   = SMG(1:4)
+   ERF_SMG_RAW   = SMG(1:4)
+   ERF_PRCP_STEP = 0.0																
 !-------------------------------------------------------------------------------
 ! Canopy wind
 !-------------------------------------------------------------------------------
@@ -1258,6 +1312,12 @@ use NoahmpUrbanShimMod, only : wrf_message, wrf_error_fatal, piconst
      SVG=0.
      SB=0.
      ST=0.
+! ERF: SLEAF (absorbed shortwave per leaf area) is set only in the SSG > 0
+! ERF: branch above, yet STOMATAL reads it every TREEOPTION = 1 call. At night it
+! ERF: was therefore left over from the previous call -- whichever column that
+! ERF: was -- so results depended on the column order, the domain split and
+! ERF: restarts. Zero it with ST.
+     SLEAF=0.
      SNET=0.
 
    END IF
@@ -1441,6 +1501,7 @@ use NoahmpUrbanShimMod, only : wrf_message, wrf_error_fatal, piconst
        EDIR=0.0
        ECR =0.0
        ETTR=0.0
+       ETR =0.0   ! ERF: per-layer transpiration, else SMFLX reads it unset (TRANSP is skipped under dew)
        CALL SMFLX (SMRP,SMR,NGR,CMCRP,CMCR,DELT,RAINDR,ZSOILR,SMCMAX,BEXP,SMCWLT,SROOT,DKSAT,&
                    DWSAT,SHDFAC,CMCMAX,RUNOFF1,RUNOFF2,RUNOFF3,EDIR,ECR,ETR,DRIP)  
        END IF
@@ -1841,6 +1902,8 @@ ENDIF
       SRUN3 = 0.0
 
       DZVG = DZGR                                 ! set identical green roof depth and vegetated ground layer depth (Yuqi) [m]
+! ERF: diagnostics only -- vegetated-ground water store on entry [m].
+      ERF_NBSD(ERF_NBS_W_S0) = SUM(SMG(1:NVG) * DZVG(1:NVG)) + CMCG
       KZ = 1
       ZSOILG (KZ) = - DZVG (KZ)                   ! dz: (positive) depth of each single layer; zsoil: (negative) accumulated depth from ground
       DO KZ = 2,NVG                               ! nvg: total layer of vegetated ground, = 4 in here (urban-nbs)
@@ -1895,18 +1958,34 @@ ENDIF
                            ZSOILG,HS) 
             CALL SMFLX   (SMGP,SMG,NVG,CMCGP,CMCG,DELT,RAIN,ZSOILG,SMCMAX,BEXP,SMCWLT,SROOTP,DKSAT,&   ! NVG: LAYER OF VEGETATED GROUND (urban-nbs) 
                            DWSAT,VFAC,CMCMAX,SRUN1,SRUN2,SRUN3,EDIRG,ECG,ETG,DRIPG)   
+            ERF_PRCP_STEP = RAIN     ! ERF: diagnostics only
          ELSE
             DEW  = - EPVG
             RAINDR = RAIN  + DEW * 3600
             EDIRG=0.0     
             ECG =0.0
             ETTG=0.0
+            ETG =0.0   ! ERF: per-layer transpiration, else SMFLX reads it unset (TRANSP is skipped under dew)
             CALL SMFLX (SMGP,SMG,NVG,CMCGP,CMCG,DELT,RAINDR,ZSOILG,SMCMAX,BEXP,SMCWLT,SROOTP,DKSAT, &
                         DWSAT,VFAC,CMCMAX,SRUN1,SRUN2,SRUN3,EDIRG,ECG,ETG,DRIPG)  
+            ERF_PRCP_STEP = RAINDR   ! ERF: diagnostics only
          END IF
 
+         ERF_SMG_RAW = SMG(1:4)      ! ERF: diagnostics only
          SMG = MAX(SMG, SMCWLT)   
          SMG = MIN(SMG, SMCMAX)
+! ERF: diagnostics only -- this iteration's vegetated-ground water terms [m]
+! ERF: (rates still in m/s here; EDIRG/ECG are converted to kg/m2/s below).
+! ERF: The last iteration's values are the ones that stand.
+         ERF_NBSD(ERF_NBS_W_IN)   = DELT * ERF_PRCP_STEP * 0.001 / 3600.
+         ERF_NBSD(ERF_NBS_W_EVAP) = DELT * (EDIRG + ECG + SUM(ETG(1:NVG-1)))
+         ERF_NBSD(ERF_NBS_W_ROOT) = DELT * SUM(SROOTP(1:NVG-1))
+         ERF_NBSD(ERF_NBS_W_BOT)  = DELT * (SROOTP(NVG) + ETG(NVG))
+         ERF_NBSD(ERF_NBS_W_SRT)  = ERF_SRT_GAIN      ! the SMFLX call just above
+         ERF_NBSD(ERF_NBS_W_RUN)  = DELT * (SRUN1 + SRUN2) + SRUN3
+         ERF_NBSD(ERF_NBS_W_CLMP) = SUM((SMG(1:NVG)  - ERF_SMG_RAW(1:NVG)) * DZVG(1:NVG)) + &
+                                    SUM((SMGP(1:NVG) - ERF_SMGP_IN(1:NVG)) * DZVG(1:NVG)) + &
+                                    ERF_SSTEP_FLOOR   ! the SMFLX call just above
 		 
          EDIRG = EDIRG  * 1000
          ETTG  = ETTG   * 1000
@@ -2254,6 +2333,11 @@ ENDIF
       CALL multi_layer(num_road_layers,BOUNDG,G0G,CAPG,AKSG,TGL,DZG,DELT,TGLEND)
       ! CALL multi_layer(num_road_layers,BOUNDG,G0VG,CAPVG,KVG/697.7/60,TVGL,DZVG*0.01,DELT,TGLEND) ! DZVG unit ([m] as input, needed to convert to[cm]) (Chenghao 2026/01/20)
 	  CALL SHFLX (SSOILG,TVGL,SMG,SMCMAX,NVG,TVGP,DELT,YY,ZZ1,ZSOILG,TGLEND,ZBOT,SMCWLT,KVG,QUARTZ,CSOIL,CAPVG)   ! Update temperature in vegetated ground soil layer (urban-nbs)
+! ERF: diagnostics only -- store on exit, and the tree transpiration of this
+! ERF: step expressed per unit vegetated-ground area [m].
+      ERF_NBSD(ERF_NBS_W_S1) = SUM(SMG(1:NVG) * DZVG(1:NVG)) + CMCG
+      IF (FVG * RW > 0.) ERF_NBSD(ERF_NBS_W_TREE) = DELT * ELET * 2. * RTREE * LAI_TREE / &
+                                                    (ELL * 1000. * FVG * RW)
 
     
     ELSE
@@ -2427,6 +2511,8 @@ ENDIF
    LNET =   (1-FGR) * R * RR + FGR *R* RGR + W * RB + (1 - FVG)*RW*RG + FVG*RW*RVG + RT * 2*PI*RTREE*(1-TAU)
 
  ELSE
+! ERF: upstream adds both AH and ALH under ahoption==1 in this branch only; apply
+! ERF: each under its own switch, as the three NbS/green-roof branches above do.
    FLXTH  = ( R*FLXTHR  + W*FLXTHB  + RW*FLXTHG )
    FLXHUM = ( R*FLXHUMR + W*FLXHUMB + RW*FLXHUMG )
    IF (ahoption==1) THEN
@@ -2442,6 +2528,15 @@ ENDIF
    ENDIF
    FLXG =   ( R*G0R + W*G0B + RW*G0G )
    LNET =     R*RR + W*RB + RW*RG
+ ENDIF
+
+! ERF: diagnostics only -- the tree and vegetated-ground terms of the
+! ERF: TREEOPTION == 1 aggregation above (same expressions, per urban plan area).
+ IF (TREEOPTION == 1) THEN
+   ERF_NBSD(ERF_NBS_QT)  = FLXHUMT * LAI_TREE * 2 * RTREE
+   ERF_NBSD(ERF_NBS_QVG) = FVG * RW * FLXHUMVG
+   ERF_NBSD(ERF_NBS_THT) = FLXTHT * LAI_TREE * 2 * RTREE
+   ERF_NBSD(ERF_NBS_RNT) = (ST + RT * 2*PI*RTREE*(1-TAU)) * 697.7 * 60.
  ENDIF
 
 !----------------------------------------------------------------------------
@@ -2612,6 +2707,9 @@ ENDIF
    END IF
 
 !   TS = (LW/SIG_SI/0.88)**0.25       ! Radiative temperature [K]
+
+! ERF: hand back the diagnostics if the caller asked for them.
+   IF (PRESENT(ERF_NBS_DIAG)) ERF_NBS_DIAG(1:ERF_NBS_NDIAG) = ERF_NBSD
 
    END SUBROUTINE urban
 !===============================================================================
@@ -4665,11 +4763,13 @@ SUBROUTINE SFCDIF_URB (ZLM,Z0,THZ0,THLM,SFCSPD,AKANDA,AKMS,AKHS,RLMO,CD,ZT_OUT,V
 ! LOOP THRU THE REMAINING SOIL LAYERS, REPEATING THE ABV PROCESS
 ! ----------------------------------------------------------------------
       DDZ2 = 0.0
+      ERF_SRT_GAIN = 0.     ! ERF: diagnostics only
       DO K = 2,NSOIL-1
          DENOM2 = (ZSOIL (K -1) - ZSOIL (K))
          IF (K /= NSOIL-1) THEN
             MXSMC2 = SMCP (K)
             CALL WDFCND (WDF2,WCND2,MXSMC2,SMCMAX,BEXP,DKSAT,DWSAT)
+            ERF_SRT_GAIN = ERF_SRT_GAIN + DT * WCND2   ! ERF: diagnostics only (see ERF_NBS_W_SRT)
             DENOM = (ZSOIL (K -1) - ZSOIL (K +1))
             DSMDZ2 = (SMCP (K) - SMCP (K +1)) / (DENOM * 0.5)
             DDZ2 = 2.0 / DENOM
@@ -4754,6 +4854,7 @@ SUBROUTINE SFCDIF_URB (ZLM,Z0,THZ0,THLM,SFCSPD,AKANDA,AKMS,AKHS,RLMO,CD,ZT_OUT,V
 ! ----------------------------------------------------------------------
       WPLUS = 0.0
       RUNOFF3 = 0.
+      ERF_SSTEP_FLOOR = 0.     ! ERF: diagnostics only
 
       DDZ = - ZSOIL (1)
       DO K = 1,NSOIL-1
@@ -4772,6 +4873,7 @@ SUBROUTINE SFCDIF_URB (ZLM,Z0,THZ0,THLM,SFCSPD,AKANDA,AKMS,AKHS,RLMO,CD,ZT_OUT,V
             WPLUS = 0.
          END IF
          SMC (K) = MAX ( MIN (STOT,SMCMAX),0.07 )          ! change 0.066 to 0.07 in order to avoid floating invalid error in root_uptake step (urban-nbs)
+         ERF_SSTEP_FLOOR = ERF_SSTEP_FLOOR + (SMC (K) - MIN (STOT,SMCMAX)) * DDZ   ! ERF: diagnostics only
       END DO
 
 ! ----------------------------------------------------------------------
@@ -4779,8 +4881,15 @@ SUBROUTINE SFCDIF_URB (ZLM,Z0,THZ0,THLM,SFCSPD,AKANDA,AKMS,AKHS,RLMO,CD,ZT_OUT,V
 ! AN 'AMOUNT' VALUE AND ADD TO PREVIOUS CMC VALUE TO GET NEW CMC.
 ! ----------------------------------------------------------------------
       RUNOFF3 = WPLUS                            ! subsurface runoff for layer 3)
+! ERF: the tridiagonal solve above covers layers 1..NSOIL-1 only, so the bottom
+! ERF: layer of the INTENT(OUT) SMC was never assigned (undefined on return; in
+! ERF: practice the caller's old value survived). Carry it forward explicitly:
+! ERF: SMCP(NSOIL) is that same old value, so behaviour is unchanged.
+      SMC (NSOIL) = SMCP (NSOIL)
       CMC = CMCP + DT * RHSCT
+      ERF_SSTEP_FLOOR = ERF_SSTEP_FLOOR - CMC   ! ERF: diagnostics only --
       IF (CMC < 1.E-20) CMC = 0.0
+      ERF_SSTEP_FLOOR = ERF_SSTEP_FLOOR + CMC   ! ERF: water added by clipping CMC at 0
       CMC = MIN (CMC,CMCMAX)
 
 ! ----------------------------------------------------------------------

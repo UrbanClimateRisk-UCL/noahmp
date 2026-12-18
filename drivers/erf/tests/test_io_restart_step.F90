@@ -28,6 +28,11 @@
 !   carbon      DVEG=2, growing       -> dynamic-vegetation carbon pools
 !   glacier     ice point + snowfall  -> glacier energy/mass path
 !   groundwater subsurface + recharge -> aquifer / water-table state
+!   urban       SLUCM tile            -> urban canopy facet/layer temperatures
+!   urban_nbs   SLUCM + trees, vegetated ground and green roofs (TREEOPTION =
+!               GROPTION = 1; needs the NbS URBPARM.TBL staged by CMake, so it
+!               is a separate selector and not part of "all")
+!                                     -> tree/vegetated-ground/green-roof state
 !
 ! All scenarios run in ONE process: the library keeps block state in a saved
 ! module global (NoahmpIO_vect) with a re-init guard and no teardown API, so
@@ -54,6 +59,7 @@ program test_io_restart_step
   use NoahmpDriverMainMod,  only : NoahmpDriverMain
   use NoahmpWriteRestartMod,only : NoahmpWriteRestart
   use NoahmpReadRestartMod, only : NoahmpReadRestart
+  use module_sf_urban,      only : TREEOPTION, groption
   use NoahmpTestIOSupport
 
   implicit none
@@ -119,6 +125,7 @@ contains
     ! cold-init snapshots of leg A's signature candidates (activity guard).
     real(kind=kind_noahmp), allocatable :: tslb0(:,:,:)
     real(kind=kind_noahmp), allocatable :: smois0(:,:), snow0(:,:), lf0(:,:), zwt0(:,:), tr_urb0(:,:)
+    real(kind=kind_noahmp), allocatable :: tt0(:,:), smg0(:,:,:), tgr0(:,:)
 
     write(*,'(/,A,A)') "==== restart-step scenario: ", trim(s%name)//" ===="
 
@@ -142,6 +149,15 @@ contains
     snow0  = A%SNOW
     lf0    = A%LFMASSXY
     zwt0   = A%ZWTXY
+    if (trim(s%name) == "urban_nbs") then
+       ! The staged table must really have switched the NbS on; otherwise the
+       ! comparison below would be NbS-off and vacuous for the new state.
+       call tio_expect(TREEOPTION == 1 .and. groption == 1, &
+                       "urban_nbs: URBPARM.TBL staged with TREEOPTION = GROPTION = 1")
+       tt0   = A%tt_urb2d
+       smg0  = A%smg_urb3d
+       tgr0  = A%tgr_urb2d
+    end if
     if (s%sf_urban == 1) then
        tr_urb0 = A%tr_urb2d
     else
@@ -249,6 +265,31 @@ contains
        call cmp3d(s, "TBL_URB3D", A%tbl_urb3d, C%tbl_urb3d)
        call cmp3d(s, "TGL_URB3D", A%tgl_urb3d, C%tgl_urb3d)
     end if
+    if (trim(s%name) == "urban_nbs") then
+       ! activity guards for the NbS state (leg A)
+       call tio_expect(any(A%tt_urb2d /= tt0),   "urban_nbs: tree temperature evolved")
+       call tio_expect(any(A%smg_urb3d /= smg0), "urban_nbs: vegetated-ground soil moisture evolved")
+       call tio_expect(any(A%tgr_urb2d /= tgr0), "urban_nbs: green-roof temperature evolved")
+       call cmp2d(s, "TVG_URB2D",      A%tvg_urb2d,      C%tvg_urb2d)
+       call cmp2d(s, "TT_URB2D",       A%tt_urb2d,       C%tt_urb2d)
+       call cmp2d(s, "XXXVG_URB2D",    A%xxxvg_urb2d,    C%xxxvg_urb2d)
+       call cmp2d(s, "CMCG_URB2D",     A%cmcg_urb2d,     C%cmcg_urb2d)
+       call cmp2d(s, "FLXHUMVG_URB2D", A%flxhumvg_urb2d, C%flxhumvg_urb2d)
+       call cmp2d(s, "FLXHUMT_URB2D",  A%flxhumt_urb2d,  C%flxhumt_urb2d)
+       call cmp3d(s, "TVGL_URB3D",     A%tvgl_urb3d,     C%tvgl_urb3d)
+       call cmp3d(s, "SMG_URB3D",      A%smg_urb3d,      C%smg_urb3d)
+       call cmp2d(s, "ET_TREE_URB2D",  A%et_tree_urb2d,  C%et_tree_urb2d)
+       call cmp2d(s, "ET_VG_URB2D",    A%et_vg_urb2d,    C%et_vg_urb2d)
+       call cmp2d(s, "CMCR_URB2D",     A%cmcr_urb2d,     C%cmcr_urb2d)
+       call cmp2d(s, "TGR_URB2D",      A%tgr_urb2d,      C%tgr_urb2d)
+       call cmp3d(s, "TGRL_URB3D",     A%tgrl_urb3d,     C%tgrl_urb3d)
+       call cmp3d(s, "SMR_URB3D",      A%smr_urb3d,      C%smr_urb3d)
+       call cmp2d(s, "CMGR_SFCDIF",    A%cmgr_sfcdif,    C%cmgr_sfcdif)
+       call cmp2d(s, "CHGR_SFCDIF",    A%chgr_sfcdif,    C%chgr_sfcdif)
+       ! the ET diagnostics must be finite, not the -9999 sentinel
+       call tio_expect(all(A%et_tree_urb2d > -9990.0_kind_noahmp), &
+                       "urban_nbs: tree ET written (not the sentinel)")
+    end if
   end subroutine run_scenario
 
   ! ---- scenario table ---------------------------------------------------------
@@ -303,7 +344,7 @@ contains
        s%rainbl = 8.0_c_kind_noahmp; s%sr = 0.0_c_kind_noahmp
        s%iopt_runsub = 1                               ! TOPMODEL + groundwater (SIMGM)
        s%signature = "ZWT"
-    case ("urban")
+    case ("urban", "urban_nbs")
        s%nsteps = 4
        s%tair = 296.0_c_kind_noahmp; s%qv = 0.008_c_kind_noahmp
        s%swdown = 550.0_c_kind_noahmp; s%glw = 350.0_c_kind_noahmp
@@ -466,7 +507,8 @@ contains
     real(kind=kind_noahmp) :: d
     d = maxval(abs(a2 - b2))
     write(*,'(A,A10,A,ES13.6)') "  cmp ", name, " max|diff| = ", d
-    call tio_expect(d == 0.0_kind_noahmp, &
+    ! all(==), not just d == 0: MAXVAL may skip a NaN in one leg
+    call tio_expect(d == 0.0_kind_noahmp .and. all(a2 == b2), &
                     trim(s%name)//":"//trim(name)//" bit-exact across restart")
   end subroutine cmp2d
 
@@ -477,7 +519,7 @@ contains
     real(kind=kind_noahmp) :: d
     d = maxval(abs(a3 - b3))
     write(*,'(A,A10,A,ES13.6)') "  cmp ", name, " max|diff| = ", d
-    call tio_expect(d == 0.0_kind_noahmp, &
+    call tio_expect(d == 0.0_kind_noahmp .and. all(a3 == b3), &
                     trim(s%name)//":"//trim(name)//" bit-exact across restart")
   end subroutine cmp3d
 

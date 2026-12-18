@@ -28,13 +28,13 @@ module NoahmpReadRestartMod
 
    use mpi
    use netcdf
-   use Machine, only : kind_noahmp, c_kind_noahmp
+   use Machine, only : kind_noahmp, c_kind_noahmp, undefined_real_neg
    use NoahmpIOVarType
    use NoahmpFatalMod, only : check_nc, NoahmpIO_abort
    ! GROPTION comes from URBPARM.TBL via urban_param_init, which NoahmpUrbanInit
    ! has already run by the time any restart is read. Only referenced inside the
    ! SF_URBAN_PHYSICS == 1 branch below.
-   use module_sf_urban, only : groption
+   use module_sf_urban, only : groption, TREEOPTION
 
    implicit none
 
@@ -62,9 +62,13 @@ contains
       integer :: ierr, start(2), count(2)
       integer :: file_nsoil, file_nsnow
       integer :: nmiss
-      logical :: do_urban, do_urban_gr
+      logical :: do_urban, do_urban_gr, do_urban_nbs
       character(len=1)   :: lev_str
       character(len=512) :: filename
+      ! cold-seeded in-canyon NbS state on entry (see the TREEOPTION block below)
+      real(kind=kind_noahmp), allocatable :: s_tvg(:,:), s_tt(:,:), s_xxxvg(:,:), s_cmcg(:,:)
+      real(kind=kind_noahmp), allocatable :: s_flxhumvg(:,:), s_flxhumt(:,:)
+      real(kind=kind_noahmp), allocatable :: s_tvgl(:,:,:), s_smg(:,:,:)
 
       if (NoahmpIO%blkid == 0) then
          write (lev_str, '(I1.1)') NoahmpIO%LEVEL
@@ -101,6 +105,8 @@ contains
       do_urban    = (NoahmpIO%SF_URBAN_PHYSICS == 1) .and. allocated(NoahmpIO%tr_urb2d)
       do_urban_gr = .false.
       if (do_urban) do_urban_gr = (groption == 1) .and. allocated(NoahmpIO%cmcr_urb2d)
+      do_urban_nbs = .false.
+      if (do_urban) do_urban_nbs = (TREEOPTION == 1) .and. allocated(NoahmpIO%tvg_urb2d)
 
       ! --- soil
       call get3d(ncid, "TSLB",  NoahmpIO%TSLB,  start, count, NoahmpIO%NSOIL, .true.)
@@ -284,6 +290,37 @@ contains
             call get2d(ncid, "TGR_URB2D",  NoahmpIO%tgr_urb2d,  start, count, .false., nmiss)
             call get3d(ncid, "TGRL_URB3D", NoahmpIO%tgrl_urb3d, start, count, NoahmpIO%NSOIL, .false., nmiss)
             call get3d(ncid, "SMR_URB3D",  NoahmpIO%smr_urb3d,  start, count, NoahmpIO%NSOIL, .false., nmiss)
+            call get2d(ncid, "CMGR_SFCDIF", NoahmpIO%cmgr_sfcdif, start, count, .false., nmiss)
+            call get2d(ncid, "CHGR_SFCDIF", NoahmpIO%chgr_sfcdif, start, count, .false., nmiss)
+         end if
+
+         ! In-canyon trees and vegetated ground: prognostic only under
+         ! TREEOPTION = 1, and only written then. Optional like the rest of the
+         ! urban set: a checkpoint from a TREEOPTION = 0 run (e.g. a shared
+         ! spin-up branched into tree scenarios) restarts with the tree state
+         ! cold-seeded by urban_var_init, and the warning below says so.
+         if (do_urban_nbs) then
+            ! On entry this state is urban_var_init's cold seed, already set to
+            ! the sentinel by NoahmpUrbanInit on every cell this run does not
+            ! treat as urban. Keep that copy: the checkpoint stores the
+            ! sentinel on cells that were not urban when it was written, and
+            ! must neither hand it to a cell that is urban now (land input
+            ! changed between checkpoint and restart) nor restore tree state on
+            ! a cell that no longer is. See nbs_keep_seed.
+            s_tvg = NoahmpIO%tvg_urb2d ; s_tt = NoahmpIO%tt_urb2d
+            s_xxxvg = NoahmpIO%xxxvg_urb2d ; s_cmcg = NoahmpIO%cmcg_urb2d
+            s_flxhumvg = NoahmpIO%flxhumvg_urb2d ; s_flxhumt = NoahmpIO%flxhumt_urb2d
+            s_tvgl = NoahmpIO%tvgl_urb3d ; s_smg = NoahmpIO%smg_urb3d
+            call get2d(ncid, "TVG_URB2D",      NoahmpIO%tvg_urb2d,      start, count, .false., nmiss)
+            call get2d(ncid, "TT_URB2D",       NoahmpIO%tt_urb2d,       start, count, .false., nmiss)
+            call get2d(ncid, "XXXVG_URB2D",    NoahmpIO%xxxvg_urb2d,    start, count, .false., nmiss)
+            call get2d(ncid, "CMCG_URB2D",     NoahmpIO%cmcg_urb2d,     start, count, .false., nmiss)
+            call get2d(ncid, "FLXHUMVG_URB2D", NoahmpIO%flxhumvg_urb2d, start, count, .false., nmiss)
+            call get2d(ncid, "FLXHUMT_URB2D",  NoahmpIO%flxhumt_urb2d,  start, count, .false., nmiss)
+            call get3d(ncid, "TVGL_URB3D", NoahmpIO%tvgl_urb3d, start, count, NoahmpIO%NSOIL, .false., nmiss)
+            call get3d(ncid, "SMG_URB3D",  NoahmpIO%smg_urb3d,  start, count, NoahmpIO%NSOIL, .false., nmiss)
+            call nbs_keep_seed(NoahmpIO, s_tvg, s_tt, s_xxxvg, s_cmcg, s_flxhumvg, s_flxhumt, &
+                               s_tvgl, s_smg)
          end if
 
          if (nmiss > 0 .and. .not. urban_missing_warned) then
@@ -303,6 +340,52 @@ contains
    end subroutine NoahmpReadRestart
 
    ! helpers
+
+   ! Reconcile restored in-canyon NbS state with the cells this run treats as
+   ! urban, field by field and cell by cell (layer by layer for TVGL/SMG). s_*
+   ! hold the cold seed on entry to NoahmpReadRestart, which is the sentinel
+   ! exactly on the cells this run does not treat as urban.
+   !  - not urban now               -> sentinel (no stale restored tree state)
+   !  - urban now, sentinel in file -> keep the cold seed (cell became urban,
+   !                                   or the field is missing from the file)
+   !  - otherwise                   -> the restored value (unchanged)
+   ! With an unchanged land mask neither branch fires, so restarts stay bitwise.
+   subroutine nbs_keep_seed(NoahmpIO, s_tvg, s_tt, s_xxxvg, s_cmcg, s_flxhumvg, s_flxhumt, &
+                            s_tvgl, s_smg)
+      type(NoahmpIO_type),    intent(inout) :: NoahmpIO
+      real(kind=kind_noahmp), intent(in)    :: s_tvg(:,:), s_tt(:,:), s_xxxvg(:,:), s_cmcg(:,:)
+      real(kind=kind_noahmp), intent(in)    :: s_flxhumvg(:,:), s_flxhumt(:,:)
+      real(kind=kind_noahmp), intent(in)    :: s_tvgl(:,:,:), s_smg(:,:,:)
+      call keep2(NoahmpIO%tvg_urb2d,      s_tvg)
+      call keep2(NoahmpIO%tt_urb2d,       s_tt)
+      call keep2(NoahmpIO%xxxvg_urb2d,    s_xxxvg)
+      call keep2(NoahmpIO%cmcg_urb2d,     s_cmcg)
+      call keep2(NoahmpIO%flxhumvg_urb2d, s_flxhumvg)
+      call keep2(NoahmpIO%flxhumt_urb2d,  s_flxhumt)
+      call keep3(NoahmpIO%tvgl_urb3d,     s_tvgl)
+      call keep3(NoahmpIO%smg_urb3d,      s_smg)
+   end subroutine nbs_keep_seed
+
+   ! Assumed shape: a and s index 1..n alike whatever the arrays' bounds.
+   subroutine keep2(a, s)
+      real(kind=kind_noahmp), intent(inout) :: a(:,:)
+      real(kind=kind_noahmp), intent(in)    :: s(:,:)
+      where (s == undefined_real_neg)
+         a = undefined_real_neg
+      elsewhere (a == undefined_real_neg)
+         a = s
+      end where
+   end subroutine keep2
+
+   subroutine keep3(a, s)
+      real(kind=kind_noahmp), intent(inout) :: a(:,:,:)
+      real(kind=kind_noahmp), intent(in)    :: s(:,:,:)
+      where (s == undefined_real_neg)
+         a = undefined_real_neg
+      elsewhere (a == undefined_real_neg)
+         a = s
+      end where
+   end subroutine keep3
 
    ! `nmiss`, where present, counts optional variables absent from the file and
    ! names each one once per process. Absent from every pre-existing call site,
